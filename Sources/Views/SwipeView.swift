@@ -6,6 +6,7 @@ import UIKit
 struct SwipeView: View {
     @EnvironmentObject private var store: PhotoStore
     let onPreview: (PHAsset) -> Void
+    var onOpenBasket: (() -> Void)?
 
     @State private var dragOffset: CGSize = .zero
     @State private var cardImage: UIImage?
@@ -37,153 +38,213 @@ struct SwipeView: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            // Progress bar + counter
-            VStack(spacing: 5) {
-                HStack {
-                    Text("\(min(store.swipeIndex + 1, max(store.itemCount, 1)).formatted()) / \(store.itemCount.formatted())")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Text(store.sortOption.rawValue)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.blue)
-                }
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color(white: 0.16))
-                            .frame(height: 4)
-                        Capsule()
-                            .fill(Color.blue)
-                            .frame(width: geo.size.width * progress, height: 4)
-                    }
-                }
-                .frame(height: 4)
+        let deleteOpacity = min(1.0, max(0.0, Double(-dragOffset.width / swipeThreshold)))
+        let keepOpacity = min(1.0, max(0.0, Double(dragOffset.width / swipeThreshold)))
+
+        return ZStack {
+            // Subtle directional edge tint reacting to drag intent
+            if deleteOpacity > 0.02 {
+                LinearGradient(
+                    colors: [Theme.destructive.opacity(0.24 * deleteOpacity), .clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            } else if keepOpacity > 0.02 {
+                LinearGradient(
+                    colors: [.clear, Theme.keep.opacity(0.24 * keepOpacity)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             }
-            .padding(.horizontal, 16)
 
-            if let asset = currentAsset {
-                // Card stack
-                ZStack {
-                    if nextAsset != nil {
-                        RoundedRectangle(cornerRadius: 20)
-                            .fill(Color(white: 0.12))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 20)
-                                    .stroke(Color(white: 0.22), lineWidth: 1)
-                            )
-                            .scaleEffect(0.94)
-                            .offset(y: 12)
+            VStack(spacing: 10) {
+                // Progress bar + counter
+                VStack(spacing: 5) {
+                    HStack {
+                        Text("\(min(store.swipeIndex + 1, max(store.itemCount, 1)).formatted()) / \(store.itemCount.formatted())")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundColor(Theme.textSecondary)
+                        Spacer()
+                        Text("Hari ini \(store.todayProgressCount)/\(store.dailyGoal)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundColor(store.dailyGoalRatio >= 1.0 ? Theme.keep : Theme.accent)
                     }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Theme.surfaceElevated)
+                                .frame(height: 4)
+                            Capsule()
+                                .fill(Theme.accent)
+                                .frame(width: geo.size.width * progress, height: 4)
+                                .animation(Theme.softEase, value: progress)
+                        }
+                    }
+                    .frame(height: 4)
+                }
+                .padding(.horizontal, 16)
 
-                    swipeCard(for: asset)
-                        .offset(x: dragOffset.width, y: dragOffset.height * 0.18)
-                        .rotationEffect(.degrees(Double(dragOffset.width / 22)))
-                        .gesture(
-                            DragGesture(minimumDistance: 12)
-                                .onChanged { value in
-                                    guard cardZoomScale <= 1.03 else { return }
-                                    dragOffset = value.translation
-                                }
-                                .onEnded { value in
-                                    guard cardZoomScale <= 1.03 else { return }
-                                    if value.translation.width < -swipeThreshold {
-                                        completeSwipe(markForDelete: true)
-                                    } else if value.translation.width > swipeThreshold {
-                                        completeSwipe(markForDelete: false)
-                                    } else {
-                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
-                                            dragOffset = .zero
+                // Batch reminder toast every 25 marked items
+                if store.showBatchReminder {
+                    HStack(spacing: 8) {
+                        Image(systemName: "trash.circle.fill")
+                            .foregroundColor(Theme.destructive)
+                        Text("\(store.selectedIds.count) item siap dihapus (~\(MediaFormatters.bytes(store.selectedTotalBytes)))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button("Cek") {
+                            store.showBatchReminder = false
+                            onOpenBasket?()
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(Theme.accent)
+                        Button {
+                            withAnimation(Theme.snappy) {
+                                store.showBatchReminder = false
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(Theme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Theme.surfaceElevated)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.destructive.opacity(0.45), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal, 16)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                if let asset = currentAsset {
+                    // Card stack
+                    ZStack {
+                        if nextAsset != nil {
+                            RoundedRectangle(cornerRadius: 20)
+                                .fill(Theme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 20)
+                                        .stroke(Theme.hairline, lineWidth: 1)
+                                )
+                                .scaleEffect(0.94 + (0.04 * max(deleteOpacity, keepOpacity)))
+                                .offset(y: 12 - (6 * max(deleteOpacity, keepOpacity)))
+                        }
+
+                        swipeCard(for: asset, deleteOpacity: deleteOpacity, keepOpacity: keepOpacity)
+                            .offset(x: dragOffset.width, y: dragOffset.height * 0.16)
+                            .rotationEffect(.degrees(Double(dragOffset.width / 22)))
+                            .gesture(
+                                DragGesture(minimumDistance: 12)
+                                    .onChanged { value in
+                                        guard cardZoomScale <= 1.03 else { return }
+                                        dragOffset = value.translation
+                                    }
+                                    .onEnded { value in
+                                        guard cardZoomScale <= 1.03 else { return }
+                                        if value.translation.width < -swipeThreshold {
+                                            completeSwipe(markForDelete: true)
+                                        } else if value.translation.width > swipeThreshold {
+                                            completeSwipe(markForDelete: false)
+                                        } else {
+                                            withAnimation(Theme.spring) {
+                                                dragOffset = .zero
+                                            }
                                         }
                                     }
-                                }
-                        )
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
+                            )
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
 
-                // Action controls: Back/Undo, Delete, Keep, Preview/Play
-                HStack(spacing: 22) {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                            dragOffset = .zero
-                            store.undoLastSwipe()
+                    // Action bar: Undo, Delete, Skip, Keep, Preview
+                    HStack(spacing: 14) {
+                        circleAction(
+                            icon: "arrow.uturn.backward",
+                            size: 44,
+                            color: store.canUndoSwipe ? .white : Theme.textTertiary,
+                            fill: Theme.surfaceElevated,
+                            stroke: Theme.hairlineStrong,
+                            disabled: !store.canUndoSwipe
+                        ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(Theme.spring) {
+                                dragOffset = .zero
+                                store.undoLastSwipe()
+                            }
                         }
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(store.canUndoSwipe ? .white : .gray)
-                            .frame(width: 48, height: 48)
-                            .background(Color(white: 0.15))
-                            .overlay(Circle().stroke(Color(white: 0.28), lineWidth: 1))
-                            .clipShape(Circle())
-                    }
-                    .disabled(!store.canUndoSwipe)
-                    .accessibilityLabel("Kembali ke sebelumnya")
 
-                    Button {
-                        completeSwipe(markForDelete: true)
-                    } label: {
-                        Image(systemName: "trash.fill")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundColor(.red)
-                            .frame(width: 62, height: 62)
-                            .background(Color.red.opacity(0.16))
-                            .overlay(Circle().stroke(Color.red, lineWidth: 1.8))
-                            .clipShape(Circle())
-                    }
-                    .accessibilityLabel("Tandai hapus")
+                        circleAction(
+                            icon: "trash.fill",
+                            size: 58,
+                            color: Theme.destructive,
+                            fill: Theme.destructive.opacity(0.14),
+                            stroke: Theme.destructive.opacity(0.85),
+                            iconSize: 21
+                        ) {
+                            completeSwipe(markForDelete: true)
+                        }
 
-                    Button {
-                        completeSwipe(markForDelete: false)
-                    } label: {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundColor(.green)
-                            .frame(width: 62, height: 62)
-                            .background(Color.green.opacity(0.16))
-                            .overlay(Circle().stroke(Color.green, lineWidth: 1.8))
-                            .clipShape(Circle())
-                    }
-                    .accessibilityLabel("Simpan")
+                        circleAction(
+                            icon: "forward.fill",
+                            size: 42,
+                            color: Theme.textSecondary,
+                            fill: Theme.surfaceElevated,
+                            stroke: Theme.hairlineStrong,
+                            iconSize: 13
+                        ) {
+                            skipCard()
+                        }
 
-                    Button {
-                        stopVideo()
-                        onPreview(asset)
-                    } label: {
-                        Image(systemName: asset.mediaType == .video ? "play.fill" : "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 48, height: 48)
-                            .background(Color(white: 0.15))
-                            .overlay(Circle().stroke(Color(white: 0.28), lineWidth: 1))
-                            .clipShape(Circle())
+                        circleAction(
+                            icon: "checkmark",
+                            size: 58,
+                            color: Theme.keep,
+                            fill: Theme.keep.opacity(0.14),
+                            stroke: Theme.keep.opacity(0.85),
+                            iconSize: 21
+                        ) {
+                            completeSwipe(markForDelete: false)
+                        }
+
+                        circleAction(
+                            icon: asset.mediaType == .video ? "play.fill" : "arrow.up.left.and.arrow.down.right",
+                            size: 44,
+                            color: .white,
+                            fill: Theme.surfaceElevated,
+                            stroke: Theme.hairlineStrong
+                        ) {
+                            stopVideo()
+                            onPreview(asset)
+                        }
                     }
-                    .accessibilityLabel("Preview penuh")
+                    .padding(.top, 2)
+
+                    Text("← Hapus  ·  Tengah: Skip  ·  Simpan →")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textTertiary)
+                        .padding(.bottom, store.selectedIds.isEmpty ? 12 : 84)
+                } else {
+                    Spacer()
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 52))
+                        .foregroundColor(Theme.keep)
+                    Text("Semua item di filter ini sudah direview!")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                    Button("Kembali ke Awal") {
+                        store.swipeIndex = 0
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.top, 4)
+                    Spacer()
                 }
-                .padding(.top, 4)
-
-                Text("← Geser kiri: hapus  ·  Geser kanan: simpan →")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .padding(.bottom, store.selectedIds.isEmpty ? 12 : 84)
-            } else {
-                Spacer()
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 52))
-                    .foregroundColor(.green)
-                Text("Semua item di filter ini sudah direview!")
-                    .font(.headline)
-                    .foregroundColor(.white)
-                Button("Kembali ke Awal") {
-                    store.swipeIndex = 0
-                }
-                .buttonStyle(.bordered)
-                .padding(.top, 4)
-                Spacer()
             }
         }
         .onChange(of: currentAssetId) { _ in
@@ -198,16 +259,36 @@ struct SwipeView: View {
         .onDisappear(perform: stopVideo)
     }
 
-    private func swipeCard(for asset: PHAsset) -> some View {
+    private func circleAction(
+        icon: String,
+        size: CGFloat,
+        color: Color,
+        fill: Color,
+        stroke: Color,
+        iconSize: CGFloat = 16,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: .bold))
+                .foregroundColor(color)
+                .frame(width: size, height: size)
+                .background(fill)
+                .overlay(Circle().stroke(stroke, lineWidth: size >= 54 ? 1.7 : 1))
+                .clipShape(Circle())
+        }
+        .disabled(disabled)
+    }
+
+    private func swipeCard(for asset: PHAsset, deleteOpacity: Double, keepOpacity: Double) -> some View {
         let isVideo = asset.mediaType == .video
         let isRec = asset.mediaSubtypes.contains(.videoScreenRecording)
         let isScreenshot = asset.mediaSubtypes.contains(.photoScreenshot)
-        let deleteOpacity = min(1.0, max(0.0, Double(-dragOffset.width / swipeThreshold)))
-        let keepOpacity = min(1.0, max(0.0, Double(dragOffset.width / swipeThreshold)))
 
         return ZStack {
             RoundedRectangle(cornerRadius: 20)
-                .fill(Color(white: 0.1))
+                .fill(Theme.surface)
 
             if isVideo, let player, loadedAssetId == asset.localIdentifier {
                 VideoPlayer(player: player)
@@ -236,30 +317,7 @@ struct SwipeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 20))
             } else {
-                ProgressView()
-                    .tint(.white)
-            }
-
-            // Zoom badge & quick reset when zoomed directly in Swipe card
-            if !isVideo && cardZoomScale > 1.05 {
-                VStack {
-                    HStack {
-                        Spacer()
-                        Button {
-                            resetZoomToken += 1
-                        } label: {
-                            Text(String(format: "%.1f× · Reset", cardZoomScale))
-                                .font(.caption2.weight(.bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(Color.black.opacity(0.72))
-                                .clipShape(Capsule())
-                        }
-                        .padding(12)
-                    }
-                    Spacer()
-                }
+                ProgressView().tint(.white)
             }
 
             // Mute/Unmute toggle for autoplaying video
@@ -285,16 +343,38 @@ struct SwipeView: View {
                 }
             }
 
+            // Zoom badge & reset
+            if !isVideo && cardZoomScale > 1.05 {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            resetZoomToken += 1
+                        } label: {
+                            Text(String(format: "%.1f× · Reset", cardZoomScale))
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.black.opacity(0.72))
+                                .clipShape(Capsule())
+                        }
+                        .padding(12)
+                    }
+                    Spacer()
+                }
+            }
+
             // Swipe Stamps
             VStack {
                 HStack {
                     Text("SIMPAN")
                         .font(.title3.weight(.heavy))
-                        .foregroundColor(.green)
+                        .foregroundColor(Theme.keep)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Color.black.opacity(0.45))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green, lineWidth: 2.5))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.keep, lineWidth: 2.5))
                         .rotationEffect(.degrees(-12))
                         .opacity(keepOpacity)
 
@@ -302,11 +382,11 @@ struct SwipeView: View {
 
                     Text("HAPUS")
                         .font(.title3.weight(.heavy))
-                        .foregroundColor(.red)
+                        .foregroundColor(Theme.destructive)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Color.black.opacity(0.45))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red, lineWidth: 2.5))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.destructive, lineWidth: 2.5))
                         .rotationEffect(.degrees(12))
                         .opacity(deleteOpacity)
                 }
@@ -316,20 +396,23 @@ struct SwipeView: View {
 
                 // Metadata strip at bottom of card
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        if asset.isFavorite {
+                            badge("FAVORIT", color: Theme.caution)
+                        }
                         if isRec {
-                            badge("REC", color: .red)
+                            badge("REC", color: Theme.destructive)
                         } else if isScreenshot {
-                            badge("SCREENSHOT", color: .orange)
+                            badge("SCREENSHOT", color: Theme.caution)
                         } else if isVideo {
-                            badge("VIDEO · \(MediaFormatters.duration(asset.duration))", color: .blue)
+                            badge("VIDEO · \(MediaFormatters.duration(asset.duration))", color: Theme.accent)
                         }
                         if let meta = cardMeta, meta.size > 0 {
-                            badge(MediaFormatters.bytes(meta.size), color: Color(white: 0.3))
+                            badge(MediaFormatters.bytes(meta.size), color: Color(white: 0.28))
                         }
                         Spacer()
                         if store.isSelected(asset) {
-                            badge("DITANDAI HAPUS", color: .red)
+                            badge("DITANDAI", color: Theme.destructive)
                         }
                     }
 
@@ -341,13 +424,13 @@ struct SwipeView: View {
                     }
 
                     Text("\(MediaFormatters.date(asset.creationDate)) · \(asset.pixelWidth)×\(asset.pixelHeight)")
-                        .font(.caption2)
-                        .foregroundColor(Color(white: 0.8))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(Color(white: 0.78))
                 }
                 .padding(12)
                 .background(
                     LinearGradient(
-                        colors: [.clear, Color.black.opacity(0.82)],
+                        colors: [.clear, Color.black.opacity(0.84)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -359,8 +442,8 @@ struct SwipeView: View {
             RoundedRectangle(cornerRadius: 20)
                 .stroke(
                     deleteOpacity > 0.1
-                        ? Color.red.opacity(deleteOpacity)
-                        : (keepOpacity > 0.1 ? Color.green.opacity(keepOpacity) : Color(white: 0.22)),
+                        ? Theme.destructive.opacity(deleteOpacity)
+                        : (keepOpacity > 0.1 ? Theme.keep.opacity(keepOpacity) : Theme.hairlineStrong),
                     lineWidth: (deleteOpacity > 0.1 || keepOpacity > 0.1) ? 2.5 : 1
                 )
         )
@@ -368,7 +451,7 @@ struct SwipeView: View {
 
     private func badge(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.system(size: 10, weight: .bold))
+            .font(.system(size: 9.5, weight: .bold))
             .foregroundColor(.white)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
@@ -376,16 +459,26 @@ struct SwipeView: View {
             .clipShape(Capsule())
     }
 
-    private func completeSwipe(markForDelete: Bool) {
-        let generator = UIImpactFeedbackGenerator(style: markForDelete ? .medium : .light)
-        generator.impactOccurred()
+    private func skipCard() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        stopVideo()
+        withAnimation(Theme.softEase) {
+            dragOffset = CGSize(width: 0, height: -380)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            store.skipCurrentSwipe()
+            dragOffset = .zero
+        }
+    }
 
+    private func completeSwipe(markForDelete: Bool) {
+        UIImpactFeedbackGenerator(style: markForDelete ? .medium : .light).impactOccurred()
         stopVideo()
         let targetX: CGFloat = markForDelete ? -460 : 460
-        withAnimation(.easeIn(duration: 0.2)) {
-            dragOffset = CGSize(width: targetX, height: 24)
+        withAnimation(.easeIn(duration: 0.19)) {
+            dragOffset = CGSize(width: targetX, height: 20)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
             store.recordSwipeDecision(markForDelete: markForDelete)
             dragOffset = .zero
         }
@@ -421,7 +514,6 @@ struct SwipeView: View {
             }
         }
 
-        // Always load poster/image first for instant visual feedback
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
@@ -440,7 +532,6 @@ struct SwipeView: View {
             }
         }
 
-        // Autoplay muted video inside swipe card
         if asset.mediaType == .video {
             let videoOpts = PHVideoRequestOptions()
             videoOpts.isNetworkAccessAllowed = true

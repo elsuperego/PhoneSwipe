@@ -12,9 +12,11 @@ struct SmartCleanupView: View {
     @EnvironmentObject private var store: PhotoStore
     @Environment(\.dismiss) private var dismiss
 
-    let onApplyPreset: (MediaFilter, SortOption, AppMode, Bool) -> Void
+    let onApplyPreset: (MediaFilter, SortOption, SizeFilter, AppMode, Bool) -> Void
+    let onOpenAlbums: () -> Void
     let onOpenSimilar: () -> Void
     let onOpenBlur: () -> Void
+    let onOpenReceipts: () -> Void
 
     @State private var counts = SmartCleanupCounts()
 
@@ -25,69 +27,96 @@ struct SmartCleanupView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Bingung mulai dari mana?")
                             .font(.headline)
-                            .foregroundColor(.white)
-                        Text("Pilih kategori paling gampang & hemat banyak storage dulu, jadi gak pusing lihat \(store.itemCount.formatted()) item sekaligus.")
+                            .foregroundColor(Theme.textPrimary)
+                        Text("Pilih jalur paling cepat hemat storage atau paling gampang disortir, jadi gak pusing lihat \(store.itemCount.formatted()) item sekaligus.")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(Theme.textSecondary)
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(white: 0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .background(Theme.surface)
+                    .overlay(RoundedRectangle(cornerRadius: Theme.radiusSheet).stroke(Theme.hairline, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSheet))
 
                     sectionHeader("Paling Cepat Hemat Storage")
 
                     actionCard(
                         icon: "externaldrive.fill.badge.plus",
-                        color: .red,
-                        title: "Video Terbesar",
-                        subtitle: "\(counts.totalVideos.formatted()) video · Urut dari ukuran paling besar",
+                        color: Theme.destructive,
+                        title: "File Raksasa (≥ 50 MB)",
+                        subtitle: "\(counts.totalVideos.formatted()) video · Urut ukuran terbesar",
                         badge: "Hemat GB"
                     ) {
-                        onApplyPreset(.videos, .largestSize, .grid, false)
+                        onApplyPreset(.all, .largestSize, .over50MB, .grid, false)
                         dismiss()
                     }
 
                     actionCard(
                         icon: "record.circle",
-                        color: .pink,
+                        color: Theme.destructive,
                         title: "Screen Recording",
-                        subtitle: "\(counts.screenRecordings.formatted()) rekaman layar · Biasanya banyak yang gak kepake",
+                        subtitle: "\(counts.screenRecordings.formatted()) rekaman layar",
                         badge: "Cepat"
                     ) {
-                        onApplyPreset(.screenRecordings, .largestSize, .grid, false)
+                        onApplyPreset(.screenRecordings, .largestSize, .any, .grid, false)
                         dismiss()
                     }
 
                     actionCard(
                         icon: "bolt.circle.fill",
-                        color: .yellow,
+                        color: Theme.caution,
                         title: "Video Kepencet (< 3 dtk)",
-                        subtitle: "\(counts.shortVideos.formatted()) klip pendek · Beresin dalam 1 menit",
+                        subtitle: "\(counts.shortVideos.formatted()) klip pendek · 1 menit beres",
                         badge: "Ringan"
                     ) {
-                        onApplyPreset(.shortVideos, .newest, .grid, false)
+                        onApplyPreset(.shortVideos, .newest, .any, .grid, false)
                         dismiss()
                     }
 
                     actionCard(
-                        icon: "rectangle.dashed",
-                        color: .orange,
-                        title: "Screenshot Lama",
-                        subtitle: "\(counts.screenshots.formatted()) screenshot · Urut dari paling lama (struk/chat lama)",
-                        badge: "Gampang"
+                        icon: "photo.on.rectangle",
+                        color: Theme.accent,
+                        title: "Savean / Non-Kamera",
+                        subtitle: "Pisahkan gambar WA, meme & download dari foto kamera",
+                        badge: "Pintar"
                     ) {
-                        onApplyPreset(.screenshots, .oldest, .grid, false)
+                        onApplyPreset(.nonCamera, .newest, .any, .grid, false)
                         dismiss()
                     }
 
-                    sectionHeader("Deteksi Otomatis (Offline)")
+                    actionCard(
+                        icon: "folder.fill",
+                        color: Theme.caution,
+                        title: "Bersihin per Album",
+                        subtitle: "WhatsApp, Instagram, TikTok & album custom",
+                        badge: "Album"
+                    ) {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                            onOpenAlbums()
+                        }
+                    }
+
+                    sectionHeader("Scan Otomatis (100% Offline)")
+
+                    actionCard(
+                        icon: "doc.text.viewfinder",
+                        color: Theme.accent,
+                        title: "Struk, QRIS & OTP (OCR)",
+                        subtitle: "Deteksi screenshot pembayaran & kode kadaluarsa",
+                        badge: "OCR"
+                    ) {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                            onOpenReceipts()
+                        }
+                    }
 
                     actionCard(
                         icon: "square.on.square.dashed",
-                        color: .blue,
-                        title: "Foto Mirip & Duplikat",
-                        subtitle: "Vision Revision-1 + filter rasio · tampil % kemiripan",
+                        color: Theme.accent,
+                        title: "Foto Mirip & Bandingkan",
+                        subtitle: "Vision Revision-1 + filter rasio + zoom sinkron",
                         badge: "Akurat"
                     ) {
                         dismiss()
@@ -98,9 +127,9 @@ struct SmartCleanupView: View {
 
                     actionCard(
                         icon: "camera.metering.none",
-                        color: .purple,
+                        color: Theme.caution,
                         title: "Foto Blur / Goyang",
-                        subtitle: "Cari foto paling kabur buat dihapus massal",
+                        subtitle: "Urut dari paling kabur buat dihapus massal",
                         badge: "Scan"
                     ) {
                         dismiss()
@@ -113,19 +142,19 @@ struct SmartCleanupView: View {
 
                     actionCard(
                         icon: "rectangle.stack.fill",
-                        color: .green,
+                        color: Theme.keep,
                         title: "Mode Fokus Swipe (Baru)",
-                        subtitle: "Hanya tampilkan item yang belum pernah direview",
+                        subtitle: "Hanya item belum direview · Target \(store.dailyGoal)/hari",
                         badge: "Harian"
                     ) {
-                        onApplyPreset(.all, .newest, .swipe, true)
+                        onApplyPreset(.all, .newest, .any, .swipe, true)
                         dismiss()
                     }
                 }
                 .padding(14)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.ignoresSafeArea())
+            .background(Theme.canvas.ignoresSafeArea())
             .navigationTitle("Bantu Pilih")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -140,7 +169,7 @@ struct SmartCleanupView: View {
     private func sectionHeader(_ text: String) -> some View {
         Text(text)
             .font(.caption.weight(.bold))
-            .foregroundColor(.secondary)
+            .foregroundColor(Theme.textSecondary)
             .padding(.top, 4)
             .padding(.horizontal, 4)
     }
@@ -156,28 +185,28 @@ struct SmartCleanupView: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .bold))
+                    .font(.system(size: 16, weight: .bold))
                     .foregroundColor(color)
-                    .frame(width: 40, height: 40)
-                    .background(color.opacity(0.16))
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .frame(width: 38, height: 38)
+                    .background(color.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusInner))
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(title)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundColor(.white)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(Theme.textPrimary)
                         Text(badge)
                             .font(.system(size: 9, weight: .bold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(color.opacity(0.22))
+                            .background(color.opacity(0.16))
                             .foregroundColor(color)
                             .clipShape(Capsule())
                     }
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.textSecondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
@@ -186,11 +215,12 @@ struct SmartCleanupView: View {
 
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.bold))
-                    .foregroundColor(Color(white: 0.45))
+                    .foregroundColor(Theme.textTertiary)
             }
             .padding(12)
-            .background(Color(white: 0.1))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .background(Theme.surface)
+            .overlay(RoundedRectangle(cornerRadius: Theme.radiusSheet).stroke(Theme.hairline, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSheet))
         }
         .buttonStyle(.plain)
     }

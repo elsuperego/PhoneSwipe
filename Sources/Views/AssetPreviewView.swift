@@ -7,19 +7,36 @@ struct AssetPreviewView: View {
     @EnvironmentObject private var store: PhotoStore
     @Environment(\.dismiss) private var dismiss
 
-    let asset: PHAsset
+    @State var currentAsset: PHAsset
 
     @State private var image: UIImage?
     @State private var player: AVPlayer?
+    @State private var playbackRate: Float = 1.0
     @State private var fileSizeBytes: Int64 = 0
     @State private var fileName: String = ""
+    @State private var isFavorite: Bool = false
     @State private var isLoading = true
     @State private var zoomScale: CGFloat = 1.0
     @State private var resetZoomToken: Int = 0
+    @State private var currentIndex: Int?
 
-    private var isVideo: Bool { asset.mediaType == .video }
+    init(asset: PHAsset) {
+        _currentAsset = State(initialValue: asset)
+    }
+
+    private var isVideo: Bool { currentAsset.mediaType == .video }
     private var isScreenRecording: Bool {
-        asset.mediaSubtypes.contains(.videoScreenRecording)
+        currentAsset.mediaSubtypes.contains(.videoScreenRecording)
+    }
+
+    private var canGoPrev: Bool {
+        guard let idx = currentIndex else { return false }
+        return idx > 0
+    }
+
+    private var canGoNext: Bool {
+        guard let idx = currentIndex else { return false }
+        return idx + 1 < store.itemCount
     }
 
     var body: some View {
@@ -27,16 +44,15 @@ struct AssetPreviewView: View {
             VStack(spacing: 12) {
                 // Media stage
                 ZStack {
-                    RoundedRectangle(cornerRadius: 16)
-                        .fill(Color(white: 0.08))
+                    RoundedRectangle(cornerRadius: Theme.radiusCard)
+                        .fill(Theme.surface)
 
                     if isVideo {
                         if let player {
                             VideoPlayer(player: player)
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard))
                         } else if isLoading {
-                            ProgressView()
-                                .tint(.white)
+                            ProgressView().tint(.white)
                         }
                     } else if let image {
                         ZoomableImageView(
@@ -47,37 +63,87 @@ struct AssetPreviewView: View {
                                 zoomScale = scale
                             }
                         )
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard))
                     } else if isLoading {
-                        ProgressView()
-                            .tint(.white)
+                        ProgressView().tint(.white)
                     }
 
-                    if !isVideo && zoomScale > 1.05 {
-                        VStack {
-                            HStack {
-                                Spacer()
+                    // Overlay controls (zoom badge / playback speed / prev-next)
+                    VStack {
+                        HStack {
+                            if isVideo && player != nil {
+                                Button {
+                                    cycleSpeed()
+                                } label: {
+                                    Text(speedLabel)
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.68))
+                                        .overlay(Capsule().stroke(Theme.hairlineStrong, lineWidth: 1))
+                                        .clipShape(Capsule())
+                                }
+                                .padding(10)
+                            }
+                            Spacer()
+                            if !isVideo && zoomScale > 1.05 {
                                 Text(String(format: "%.1f×", zoomScale))
-                                    .font(.caption2.weight(.bold))
+                                    .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
                                     .background(Color.black.opacity(0.7))
                                     .clipShape(Capsule())
                                     .padding(10)
+                                    .transition(.opacity)
+                            }
+                        }
+                        Spacer()
+                    }
+
+                    // Subtle side nav chevrons for fast browsing without closing Preview
+                    if currentIndex != nil && zoomScale <= 1.05 {
+                        HStack {
+                            if canGoPrev {
+                                Button { navigate(delta: -1) } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(width: 32, height: 48)
+                                        .background(Color.black.opacity(0.45))
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                .padding(.leading, 8)
                             }
                             Spacer()
+                            if canGoNext {
+                                Button { navigate(delta: 1) } label: {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(width: 32, height: 48)
+                                        .background(Color.black.opacity(0.45))
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                .padding(.trailing, 8)
+                            }
                         }
-                        .allowsHitTesting(false)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 12)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.radiusCard)
+                        .stroke(Theme.hairline, lineWidth: 1)
+                        .padding(.horizontal, 12)
+                        .allowsHitTesting(false)
+                )
 
                 if !fileName.isEmpty {
                     Text(fileName)
                         .font(.caption.weight(.medium))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.textSecondary)
                         .lineLimit(1)
                         .padding(.horizontal, 14)
                 }
@@ -88,52 +154,62 @@ struct AssetPreviewView: View {
                     metaCard(
                         title: isVideo ? "Durasi" : "Tipe",
                         value: isVideo
-                            ? MediaFormatters.duration(asset.duration)
+                            ? MediaFormatters.duration(currentAsset.duration)
                             : (isScreenRecording ? "Screen Rec" : "Foto")
                     )
-                    metaCard(title: "Resolusi", value: "\(asset.pixelWidth) × \(asset.pixelHeight)")
-                    metaCard(title: "Tanggal", value: MediaFormatters.date(asset.creationDate))
+                    metaCard(title: "Resolusi", value: "\(currentAsset.pixelWidth) × \(currentAsset.pixelHeight)")
+                    metaCard(title: "Tanggal", value: MediaFormatters.date(currentAsset.creationDate))
                 }
                 .padding(.horizontal, 12)
 
                 // Actions
                 HStack(spacing: 10) {
                     Button {
-                        store.markSelected(asset, selected: false)
-                        dismiss()
+                        store.markSelected(currentAsset, selected: false)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if canGoNext {
+                            navigate(delta: 1)
+                        } else {
+                            dismiss()
+                        }
                     } label: {
-                        Text("Simpan")
-                            .font(.headline)
+                        Text(canGoNext ? "Simpan ›" : "Simpan")
+                            .font(.subheadline.bold())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .foregroundColor(.green)
-                            .background(Color(white: 0.12))
+                            .foregroundColor(Theme.keep)
+                            .background(Theme.surface)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .stroke(Color.green.opacity(0.8), lineWidth: 1)
+                                RoundedRectangle(cornerRadius: Theme.radiusSheet)
+                                    .stroke(Theme.keep.opacity(0.65), lineWidth: 1)
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSheet))
                     }
 
                     Button {
-                        store.markSelected(asset, selected: true)
-                        dismiss()
+                        store.markSelected(currentAsset, selected: true)
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        if canGoNext {
+                            navigate(delta: 1)
+                        } else {
+                            dismiss()
+                        }
                     } label: {
-                        Text("Tandai Hapus")
-                            .font(.headline)
+                        Text(canGoNext ? "Hapus ›" : "Tandai Hapus")
+                            .font(.subheadline.bold())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
                             .foregroundColor(.white)
-                            .background(Color.red)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .background(Theme.destructive)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSheet))
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.ignoresSafeArea())
-            .navigationTitle(isScreenRecording ? "Screen Recording" : (isVideo ? "Preview Video" : "Preview Foto"))
+            .background(Theme.canvas.ignoresSafeArea())
+            .navigationTitle(navigationTitleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -146,51 +222,118 @@ struct AssetPreviewView: View {
                         }
                     }
                 }
-                if !isVideo && zoomScale > 1.05 {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("Reset") {
-                            resetZoomToken += 1
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    HStack(spacing: 12) {
+                        if !isVideo && zoomScale > 1.05 {
+                            Button("Reset") {
+                                resetZoomToken += 1
+                            }
                         }
+                        Button {
+                            store.toggleFavorite(for: currentAsset) { ok in
+                                if ok { isFavorite.toggle() }
+                            }
+                        } label: {
+                            Image(systemName: isFavorite ? "heart.fill" : "heart")
+                                .foregroundColor(isFavorite ? Theme.caution : .white)
+                        }
+                        .accessibilityLabel("Favorit")
                     }
                 }
             }
         }
-        .onAppear(perform: loadMedia)
-        .onDisappear {
-            player?.pause()
-            player = nil
+        .onAppear {
+            currentIndex = store.position(of: currentAsset.localIdentifier)
+            loadMedia()
         }
+        .onDisappear(perform: stopVideo)
+    }
+
+    private var navigationTitleText: String {
+        if let idx = currentIndex {
+            return "\(idx + 1) / \(store.itemCount.formatted())"
+        }
+        return isScreenRecording ? "Screen Recording" : (isVideo ? "Preview Video" : "Preview Foto")
+    }
+
+    private var speedLabel: String {
+        if playbackRate == 1.0 { return "1×" }
+        if playbackRate == 1.5 { return "1.5×" }
+        return "2×"
+    }
+
+    private func cycleSpeed() {
+        let next: Float
+        if playbackRate == 1.0 {
+            next = 1.5
+        } else if playbackRate == 1.5 {
+            next = 2.0
+        } else {
+            next = 1.0
+        }
+        playbackRate = next
+        player?.rate = next
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func navigate(delta: Int) {
+        guard let idx = currentIndex else { return }
+        let nextIdx = idx + delta
+        guard let nextAsset = store.asset(at: nextIdx) else { return }
+        stopVideo()
+        zoomScale = 1.0
+        resetZoomToken += 1
+        currentIndex = nextIdx
+        withAnimation(Theme.softEase) {
+            currentAsset = nextAsset
+        }
+        loadMedia()
+    }
+
+    private func stopVideo() {
+        player?.pause()
+        player = nil
     }
 
     private func metaCard(title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption2)
-                .foregroundColor(.secondary)
+                .foregroundColor(Theme.textSecondary)
             Text(value)
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundColor(Theme.textPrimary)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(white: 0.11))
+        .background(Theme.surface)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairline, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private func loadMedia() {
-        store.loadMetadata(for: asset) { meta in
-            self.fileSizeBytes = meta.size
-            self.fileName = meta.name
+        let targetId = currentAsset.localIdentifier
+        isFavorite = currentAsset.isFavorite
+        isLoading = true
+        image = nil
+        playbackRate = 1.0
+
+        store.loadMetadata(for: currentAsset) { meta in
+            if self.currentAsset.localIdentifier == targetId {
+                self.fileSizeBytes = meta.size
+                self.fileName = meta.name
+            }
         }
 
         if isVideo {
             let options = PHVideoRequestOptions()
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .automatic
-            PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
+            PHImageManager.default().requestPlayerItem(forVideo: currentAsset, options: options) { item, _ in
                 DispatchQueue.main.async {
+                    guard self.currentAsset.localIdentifier == targetId else { return }
                     self.isLoading = false
                     if let item {
                         let avPlayer = AVPlayer(playerItem: item)
@@ -205,12 +348,13 @@ struct AssetPreviewView: View {
             options.deliveryMode = .highQualityFormat
             let maxSide = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * UIScreen.main.scale
             PHImageManager.default().requestImage(
-                for: asset,
+                for: currentAsset,
                 targetSize: CGSize(width: maxSide, height: maxSide),
                 contentMode: .aspectFit,
                 options: options
             ) { img, _ in
                 DispatchQueue.main.async {
+                    guard self.currentAsset.localIdentifier == targetId else { return }
                     self.isLoading = false
                     self.image = img
                 }

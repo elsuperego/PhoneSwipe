@@ -12,21 +12,32 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     @Published var authorizationStatus: PHAuthorizationStatus = .notDetermined
     @Published var activeFilter: MediaFilter = .all
     @Published var sortOption: SortOption = .newest
+    @Published var sizeFilter: SizeFilter = .any
     @Published var selectedMonth: MonthBucket?
+    @Published var selectedAlbum: AlbumBucket?
     @Published var availableMonths: [MonthBucket] = []
+    @Published var availableAlbums: [AlbumBucket] = []
     @Published var hideReviewed: Bool = false
+    @Published var protectFavorites: Bool = true
     @Published var itemCount: Int = 0
     @Published var selectedIds: Set<String> = []
     @Published var selectedTotalBytes: Int64 = 0
     @Published var isDeleting: Bool = false
     @Published var errorMessage: String?
 
-    // Persistent progress & stats
+    // Persistent progress & daily goal stats
     @Published var reviewedIds: Set<String> = []
     @Published var totalBytesFreed: Int64 = 0
     @Published var totalItemsDeleted: Int = 0
+    @Published var dailyGoal: Int = 100
+    @Published var reviewedToday: Int = 0
+    @Published var deletedToday: Int = 0
+    private var lastActiveDay: String = MediaFormatters.dayKey(Date())
 
-    // Indexing state for metadata-based sorts (size / filename)
+    // Batch reminder banner in Swipe mode
+    @Published var showBatchReminder: Bool = false
+
+    // Indexing state for metadata-based sorts/filters (size / filename / savean)
     @Published var isIndexing: Bool = false
     @Published var indexedCount: Int = 0
     @Published var indexingTotal: Int = 0
@@ -42,7 +53,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     private let progressStore = ProgressStore()
     private var observerRegistered = false
 
-    // History for Back / Undo in Swipe mode: (index, assetId, previousSelectedState, previousReviewedState)
+    // History for Back / Undo in Swipe mode
     private var swipeHistory: [(index: Int, assetId: String, wasSelected: Bool, wasReviewed: Bool)] = []
 
     override init() {
@@ -51,6 +62,18 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         reviewedIds = Set(saved.reviewedIds)
         totalBytesFreed = saved.totalBytesFreed
         totalItemsDeleted = saved.totalItemsDeleted
+        dailyGoal = saved.dailyGoal ?? 100
+        protectFavorites = saved.protectFavorites ?? true
+
+        let today = MediaFormatters.dayKey(Date())
+        if saved.lastActiveDay == today {
+            reviewedToday = saved.reviewedToday ?? 0
+            deletedToday = saved.deletedToday ?? 0
+        } else {
+            reviewedToday = 0
+            deletedToday = 0
+        }
+        lastActiveDay = today
     }
 
     deinit {
@@ -68,6 +91,32 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     var indexingProgress: Double {
         guard indexingTotal > 0 else { return 0 }
         return min(1.0, Double(indexedCount) / Double(indexingTotal))
+    }
+
+    var requiresMetadataPass: Bool {
+        sortOption.requiresMetadataIndex || sizeFilter != .any || activeFilter == .nonCamera
+    }
+
+    var hasActiveModifiers: Bool {
+        selectedMonth != nil || selectedAlbum != nil || sortOption != .newest || sizeFilter != .any || hideReviewed
+    }
+
+    var todayProgressCount: Int {
+        reviewedToday + deletedToday
+    }
+
+    var dailyGoalRatio: Double {
+        guard dailyGoal > 0 else { return 0 }
+        return min(1.0, Double(todayProgressCount) / Double(dailyGoal))
+    }
+
+    private func ensureTodayBucket() {
+        let today = MediaFormatters.dayKey(Date())
+        if lastActiveDay != today {
+            lastActiveDay = today
+            reviewedToday = 0
+            deletedToday = 0
+        }
     }
 
     private func ensureObserverRegistered() {
@@ -107,6 +156,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
 
             if !removed.isEmpty || !changes.insertedObjects.isEmpty || changes.hasIncrementalChanges {
                 self.refreshAvailableMonths()
+                self.refreshAvailableAlbums()
                 self.reload()
             }
         }
@@ -148,18 +198,31 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         reload()
     }
 
+    func setAlbum(_ album: AlbumBucket?) {
+        guard selectedAlbum?.id != album?.id else { return }
+        selectedAlbum = album
+        swipeIndex = 0
+        swipeHistory.removeAll()
+        reload()
+    }
+
     func setSort(_ option: SortOption) {
         guard sortOption != option else { return }
         sortOption = option
         swipeIndex = 0
         swipeHistory.removeAll()
+        reload()
+    }
 
-        if option.requiresMetadataIndex {
+    func setSizeFilter(_ filter: SizeFilter) {
+        guard sizeFilter != filter else { return }
+        sizeFilter = filter
+        swipeIndex = 0
+        swipeHistory.removeAll()
+        if requiresMetadataPass {
             applyMetadataSortAndFilter()
         } else {
-            indexTask?.cancel()
-            isIndexing = false
-            reload()
+            rebuildDisplayIndicesForSimpleSort()
         }
     }
 
@@ -168,11 +231,32 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         hideReviewed = hide
         swipeIndex = 0
         swipeHistory.removeAll()
-        if sortOption.requiresMetadataIndex {
+        if requiresMetadataPass {
             applyMetadataSortAndFilter()
         } else {
             rebuildDisplayIndicesForSimpleSort()
         }
+    }
+
+    func setProtectFavorites(_ protect: Bool) {
+        protectFavorites = protect
+        persistProgress()
+    }
+
+    func setDailyGoal(_ goal: Int) {
+        dailyGoal = max(10, goal)
+        persistProgress()
+    }
+
+    func resetAllModifiers() {
+        selectedMonth = nil
+        selectedAlbum = nil
+        sortOption = .newest
+        sizeFilter = .any
+        hideReviewed = false
+        swipeIndex = 0
+        swipeHistory.removeAll()
+        reload()
     }
 
     func resetReviewedProgress() {
@@ -181,7 +265,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         if hideReviewed {
             swipeIndex = 0
             swipeHistory.removeAll()
-            if sortOption.requiresMetadataIndex {
+            if requiresMetadataPass {
                 applyMetadataSortAndFilter()
             } else {
                 rebuildDisplayIndicesForSimpleSort()
@@ -202,7 +286,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         var predicates: [NSPredicate] = []
 
         switch activeFilter {
-        case .all:
+        case .all, .nonCamera:
             break
         case .photos:
             predicates.append(NSPredicate(
@@ -231,6 +315,14 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 format: "mediaType == %d AND duration > 0 AND duration <= 3.0",
                 PHAssetMediaType.video.rawValue
             ))
+        case .livePhotos:
+            predicates.append(NSPredicate(
+                format: "mediaType == %d AND (mediaSubtypes & %d) != 0",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaSubtype.photoLive.rawValue
+            ))
+        case .favorites:
+            predicates.append(NSPredicate(format: "isFavorite == YES"))
         }
 
         if let month = selectedMonth {
@@ -247,15 +339,25 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 : NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
         }
 
-        let result = PHAsset.fetchAssets(with: options)
+        let result: PHFetchResult<PHAsset>
+        if let album = selectedAlbum,
+           let collection = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [album.id], options: nil).firstObject {
+            result = PHAsset.fetchAssets(in: collection, options: options)
+        } else {
+            result = PHAsset.fetchAssets(with: options)
+        }
+
         fetchResult = result
         imageManager.stopCachingImagesForAllAssets()
 
         if availableMonths.isEmpty {
             refreshAvailableMonths()
         }
+        if availableAlbums.isEmpty {
+            refreshAvailableAlbums()
+        }
 
-        if sortOption.requiresMetadataIndex {
+        if requiresMetadataPass {
             applyMetadataSortAndFilter()
         } else {
             rebuildDisplayIndicesForSimpleSort()
@@ -300,6 +402,50 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         }
     }
 
+    func refreshAvailableAlbums() {
+        guard isAuthorized else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            var list: [AlbumBucket] = []
+            let countOptions = PHFetchOptions()
+
+            // User albums (WhatsApp, Instagram, TikTok, custom albums)
+            let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+            userAlbums.enumerateObjects { collection, _, _ in
+                let count = PHAsset.fetchAssets(in: collection, options: countOptions).count
+                guard count > 0, let title = collection.localizedTitle else { return }
+                list.append(AlbumBucket(id: collection.localIdentifier, title: title, count: count, isSmart: false))
+            }
+
+            // Key smart albums
+            let smartSubtypes: [PHAssetCollectionSubtype] = [
+                .smartAlbumScreenshots,
+                .smartAlbumSelfPortraits,
+                .smartAlbumFavorites,
+                .smartAlbumVideos,
+                .smartAlbumSlomoVideos,
+                .smartAlbumTimelapses,
+                .smartAlbumBursts
+            ]
+            for subtype in smartSubtypes {
+                let smart = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil)
+                smart.enumerateObjects { collection, _, _ in
+                    let count = PHAsset.fetchAssets(in: collection, options: countOptions).count
+                    guard count > 0, let title = collection.localizedTitle else { return }
+                    list.append(AlbumBucket(id: collection.localIdentifier, title: title, count: count, isSmart: true))
+                }
+            }
+
+            list.sort {
+                if $0.isSmart != $1.isSmart { return !$0.isSmart }
+                return $0.count > $1.count
+            }
+
+            await MainActor.run {
+                self?.availableAlbums = list
+            }
+        }
+    }
+
     func photoAssetsForScan(scope: ScanScope, restrictToActiveMonth: Bool) -> [PHAsset] {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
@@ -328,32 +474,36 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         return list
     }
 
-    func selectAllVisible() {
-        let count = itemCount
-        guard count > 0 else { return }
-        for i in 0..<count {
-            if let asset = asset(at: i) {
-                let id = asset.localIdentifier
-                if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
-                    selectedTotalBytes += cached.size
-                }
-            }
+    func screenshotAssetsForScan(scope: ScanScope, restrictToActiveMonth: Bool) -> [PHAsset] {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        var predicates: [NSPredicate] = [
+            NSPredicate(
+                format: "mediaType == %d AND (mediaSubtypes & %d) != 0",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaSubtype.photoScreenshot.rawValue
+            )
+        ]
+        if restrictToActiveMonth, let month = selectedMonth {
+            predicates.append(NSPredicate(
+                format: "creationDate >= %@ AND creationDate < %@",
+                month.startDate as NSDate,
+                month.endDate as NSDate
+            ))
         }
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-    }
+        options.predicate = predicates.count == 1
+            ? predicates[0]
+            : NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
 
-    func markIds(_ ids: [String], selected: Bool) {
-        for id in ids {
-            if selected {
-                if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
-                    selectedTotalBytes += cached.size
-                }
-            } else {
-                if selectedIds.remove(id) != nil, let cached = metadataCache[id] {
-                    selectedTotalBytes = max(0, selectedTotalBytes - cached.size)
-                }
-            }
+        let result = PHAsset.fetchAssets(with: options)
+        let cap = scope.limit ?? result.count
+        let take = min(result.count, cap)
+        var list: [PHAsset] = []
+        list.reserveCapacity(take)
+        for i in 0..<take {
+            list.append(result.object(at: i))
         }
+        return list
     }
 
     private func rebuildDisplayIndicesForSimpleSort() {
@@ -390,6 +540,8 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         }
 
         let option = sortOption
+        let minBytes = sizeFilter.minBytes
+        let onlyNonCamera = (activeFilter == .nonCamera)
         let shouldHideReviewed = hideReviewed
         let reviewedSnapshot = reviewedIds
         let existingCache = metadataCache
@@ -415,7 +567,12 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                     newlyFetched[id] = m
                     meta = m
                 }
-                if !shouldHideReviewed || !reviewedSnapshot.contains(id) {
+
+                let passReviewed = !shouldHideReviewed || !reviewedSnapshot.contains(id)
+                let passSize = (minBytes == 0) || (meta.size >= minBytes)
+                let passNonCam = !onlyNonCamera || MediaFormatters.isLikelyNonCamera(filename: meta.name)
+
+                if passReviewed && passSize && passNonCam {
                     entries.append((index: i, name: meta.name, size: meta.size))
                 }
 
@@ -486,6 +643,16 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         return fetchResult.object(at: position)
     }
 
+    func position(of assetId: String) -> Int? {
+        let count = itemCount
+        for i in 0..<count {
+            if let a = asset(at: i), a.localIdentifier == assetId {
+                return i
+            }
+        }
+        return nil
+    }
+
     func selectedAssets() -> [PHAsset] {
         guard !selectedIds.isEmpty else { return [] }
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: Array(selectedIds), options: nil)
@@ -549,24 +716,103 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         }
     }
 
+    func selectAllVisible() {
+        let count = itemCount
+        guard count > 0 else { return }
+        for i in 0..<count {
+            if let asset = asset(at: i) {
+                if protectFavorites && asset.isFavorite { continue }
+                let id = asset.localIdentifier
+                if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
+                    selectedTotalBytes += cached.size
+                }
+            }
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    func markIds(_ ids: [String], selected: Bool, respectFavoriteProtection: Bool = true) {
+        if selected && respectFavoriteProtection && protectFavorites {
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+            var safeIds: [String] = []
+            fetched.enumerateObjects { asset, _, _ in
+                if !asset.isFavorite {
+                    safeIds.append(asset.localIdentifier)
+                }
+            }
+            for id in safeIds {
+                if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
+                    selectedTotalBytes += cached.size
+                }
+            }
+        } else {
+            for id in ids {
+                if selected {
+                    if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
+                        selectedTotalBytes += cached.size
+                    }
+                } else {
+                    if selectedIds.remove(id) != nil, let cached = metadataCache[id] {
+                        selectedTotalBytes = max(0, selectedTotalBytes - cached.size)
+                    }
+                }
+            }
+        }
+    }
+
+    func toggleFavorite(for asset: PHAsset, completion: ((Bool) -> Void)? = nil) {
+        let nextValue = !asset.isFavorite
+        PHPhotoLibrary.shared().performChanges({
+            let request = PHAssetChangeRequest(for: asset)
+            request.isFavorite = nextValue
+        }) { success, _ in
+            Task { @MainActor in
+                if success {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+                completion?(success)
+            }
+        }
+    }
+
     func clearSelection() {
         selectedIds.removeAll()
         selectedTotalBytes = 0
+        showBatchReminder = false
     }
 
     private func persistProgress() {
         let snapshot = PersistedProgress(
             reviewedIds: Array(reviewedIds),
             totalBytesFreed: totalBytesFreed,
-            totalItemsDeleted: totalItemsDeleted
+            totalItemsDeleted: totalItemsDeleted,
+            dailyGoal: dailyGoal,
+            lastActiveDay: lastActiveDay,
+            reviewedToday: reviewedToday,
+            deletedToday: deletedToday,
+            protectFavorites: protectFavorites
         )
         progressStore.save(snapshot)
     }
 
     // MARK: - Swipe actions
 
+    func skipCurrentSwipe() {
+        guard let currentAsset = asset(at: swipeIndex) else { return }
+        swipeHistory.append((
+            index: swipeIndex,
+            assetId: currentAsset.localIdentifier,
+            wasSelected: isSelected(currentAsset),
+            wasReviewed: reviewedIds.contains(currentAsset.localIdentifier)
+        ))
+        if swipeIndex < itemCount {
+            swipeIndex += 1
+        }
+    }
+
     func recordSwipeDecision(markForDelete: Bool) {
         guard let currentAsset = asset(at: swipeIndex) else { return }
+        ensureTodayBucket()
         let id = currentAsset.localIdentifier
         let wasSelected = isSelected(currentAsset)
         let wasReviewed = reviewedIds.contains(id)
@@ -581,9 +827,14 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         if markForDelete {
             markSelected(currentAsset, selected: true)
             reviewedIds.remove(id)
+            if selectedIds.count > 0 && selectedIds.count % 25 == 0 {
+                showBatchReminder = true
+            }
         } else {
             markSelected(currentAsset, selected: false)
-            reviewedIds.insert(id)
+            if reviewedIds.insert(id).inserted {
+                reviewedToday += 1
+            }
         }
         persistProgress()
 
@@ -592,7 +843,6 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 swipeIndex += 1
             }
         } else if !markForDelete {
-            // Item kept while hiding reviewed -> remove it from current display list
             if var indices = displayIndices, swipeIndex < indices.count {
                 indices.remove(at: swipeIndex)
                 displayIndices = indices
@@ -621,7 +871,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         persistProgress()
 
         if hideReviewed {
-            if sortOption.requiresMetadataIndex {
+            if requiresMetadataPass {
                 applyMetadataSortAndFilter()
             } else {
                 rebuildDisplayIndicesForSimpleSort()
@@ -660,8 +910,8 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 guard let self else { return }
                 self.isDeleting = false
                 if success {
-                    let generator = UINotificationFeedbackGenerator()
-                    generator.notificationOccurred(.success)
+                    self.ensureTodayBucket()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
 
                     if freedBytesEstimate <= 0 {
                         freedBytesEstimate = assetArray.reduce(Int64(0)) { acc, a in
@@ -671,6 +921,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
 
                     self.totalBytesFreed += freedBytesEstimate
                     self.totalItemsDeleted += deletedCount
+                    self.deletedToday += deletedCount
                     for id in ids {
                         self.reviewedIds.remove(id)
                         self.metadataCache.removeValue(forKey: id)
@@ -680,8 +931,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                     self.persistProgress()
                     self.reload()
                 } else if let error {
-                    let generator = UINotificationFeedbackGenerator()
-                    generator.notificationOccurred(.error)
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
                     self.errorMessage = error.localizedDescription
                 }
             }

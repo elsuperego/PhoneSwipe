@@ -8,6 +8,9 @@ enum MediaFilter: String, CaseIterable, Identifiable {
     case screenshots = "Screenshot"
     case screenRecordings = "Rec"
     case shortVideos = "< 3 dtk"
+    case nonCamera = "Savean"
+    case livePhotos = "Live"
+    case favorites = "Favorit"
 
     var id: String { rawValue }
 }
@@ -43,6 +46,24 @@ enum SortOption: String, CaseIterable, Identifiable {
     }
 }
 
+enum SizeFilter: String, CaseIterable, Identifiable {
+    case any = "Semua"
+    case over20MB = "≥ 20 MB"
+    case over50MB = "≥ 50 MB"
+    case over100MB = "≥ 100 MB"
+
+    var id: String { rawValue }
+
+    var minBytes: Int64 {
+        switch self {
+        case .any: return 0
+        case .over20MB: return 20 * 1024 * 1024
+        case .over50MB: return 50 * 1024 * 1024
+        case .over100MB: return 100 * 1024 * 1024
+        }
+    }
+}
+
 enum AppMode: String, CaseIterable, Identifiable {
     case grid = "Grid"
     case swipe = "Swipe"
@@ -58,6 +79,13 @@ struct MonthBucket: Identifiable, Hashable {
     let count: Int
 
     var id: String { key }
+}
+
+struct AlbumBucket: Identifiable, Hashable {
+    let id: String        // localIdentifier
+    let title: String
+    let count: Int
+    let isSmart: Bool
 }
 
 enum ScanScope: String, CaseIterable, Identifiable {
@@ -129,6 +157,13 @@ enum MediaFormatters {
         return dateFormatter.string(from: value)
     }
 
+    static func dayKey(_ value: Date?) -> String {
+        guard let value else { return "unknown" }
+        let cal = Calendar.current
+        let c = cal.dateComponents([.year, .month, .day], from: value)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
     static func metadata(for asset: PHAsset) -> (name: String, size: Int64) {
         let resources = PHAssetResource.assetResources(for: asset)
         let name = resources.first?.originalFilename ?? ""
@@ -139,6 +174,17 @@ enum MediaFormatters {
             return partial + value
         }
         return (name, size)
+    }
+
+    /// Heuristic: camera shots on iOS typically start with "IMG_xxxx".
+    /// Saved images, WhatsApp forwards, memes, and web downloads usually use UUIDs or app prefixes.
+    static func isLikelyNonCamera(filename: String) -> Bool {
+        let upper = filename.uppercased()
+        if upper.isEmpty { return false }
+        if upper.hasPrefix("IMG_") || upper.hasPrefix("DSC") || upper.hasPrefix("PXL_") {
+            return false
+        }
+        return true
     }
 
     static func fileSize(for asset: PHAsset) -> Int64 {

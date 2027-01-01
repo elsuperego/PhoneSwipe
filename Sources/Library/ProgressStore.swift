@@ -4,11 +4,21 @@ struct PersistedProgress: Codable {
     var reviewedIds: [String]
     var totalBytesFreed: Int64
     var totalItemsDeleted: Int
+    var dailyGoal: Int?
+    var lastActiveDay: String?
+    var reviewedToday: Int?
+    var deletedToday: Int?
+    var protectFavorites: Bool?
 
     static let empty = PersistedProgress(
         reviewedIds: [],
         totalBytesFreed: 0,
-        totalItemsDeleted: 0
+        totalItemsDeleted: 0,
+        dailyGoal: 100,
+        lastActiveDay: MediaFormatters.dayKey(Date()),
+        reviewedToday: 0,
+        deletedToday: 0,
+        protectFavorites: true
     )
 }
 

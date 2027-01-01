@@ -17,11 +17,14 @@ struct AssetThumbnailCell: View {
     private var isScreenRecording: Bool {
         asset.mediaSubtypes.contains(.videoScreenRecording)
     }
+    private var isLive: Bool {
+        asset.mediaSubtypes.contains(.photoLive)
+    }
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Color(white: 0.12)
+                Theme.surface
 
                 if let thumbnail {
                     Image(uiImage: thumbnail)
@@ -32,30 +35,50 @@ struct AssetThumbnailCell: View {
                 }
 
                 if isSelected {
-                    Color.red.opacity(0.28)
+                    Theme.destructive.opacity(0.24)
                 }
 
                 // Top badges
                 VStack {
-                    HStack {
+                    HStack(spacing: 3) {
                         if isScreenRecording && !compact {
                             Text("REC")
-                                .font(.system(size: 9, weight: .bold))
-                                .padding(.horizontal, 4)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .padding(.horizontal, 4.5)
                                 .padding(.vertical, 2)
-                                .background(Color.red.opacity(0.9))
+                                .background(Theme.destructive.opacity(0.92))
                                 .foregroundColor(.white)
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
+                        } else if isLive && !compact {
+                            Image(systemName: "livephoto")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(3)
+                                .background(Color.black.opacity(0.55))
+                                .clipShape(Circle())
                         }
+
+                        if asset.isFavorite && !compact {
+                            Image(systemName: "heart.fill")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(Theme.caution)
+                                .padding(3.5)
+                                .background(Color.black.opacity(0.55))
+                                .clipShape(Circle())
+                        }
+
                         Spacer()
+
                         if isSelected {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: compact ? 14 : 18, weight: .bold))
                                 .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, .red)
+                                .foregroundStyle(.white, Theme.destructive)
+                                .transition(.scale.combined(with: .opacity))
                         }
                     }
                     .padding(compact ? 3 : 5)
+
                     Spacer()
 
                     // Bottom bar: preview trigger + duration badge
@@ -63,10 +86,10 @@ struct AssetThumbnailCell: View {
                         HStack {
                             Button(action: onPreview) {
                                 Image(systemName: isVideo ? "play.fill" : "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 9, weight: .bold))
+                                    .font(.system(size: 8.5, weight: .bold))
                                     .foregroundColor(.white)
                                     .padding(5)
-                                    .background(Color.black.opacity(0.6))
+                                    .background(Color.black.opacity(0.58))
                                     .clipShape(Circle())
                             }
                             .buttonStyle(.plain)
@@ -75,11 +98,11 @@ struct AssetThumbnailCell: View {
 
                             if isVideo {
                                 Text(MediaFormatters.duration(asset.duration))
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 2)
-                                    .background(Color.black.opacity(0.68))
+                                    .background(Color.black.opacity(0.66))
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
                             }
                         }
@@ -88,21 +111,23 @@ struct AssetThumbnailCell: View {
                         HStack {
                             Spacer()
                             Text(MediaFormatters.duration(asset.duration))
-                                .font(.system(size: 7.5, weight: .semibold, design: .rounded))
+                                .font(.system(size: 7.5, weight: .semibold, design: .rounded).monospacedDigit())
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 3)
                                 .padding(.vertical, 1)
-                                .background(Color.black.opacity(0.68))
+                                .background(Color.black.opacity(0.66))
                                 .clipShape(RoundedRectangle(cornerRadius: 3))
                         }
                         .padding(2)
                     }
                 }
             }
+            .scaleEffect(isSelected ? 0.96 : 1.0)
             .overlay(
                 Rectangle()
-                    .stroke(isSelected ? Color.red : Color.clear, lineWidth: compact ? 2 : 2.5)
+                    .stroke(isSelected ? Theme.destructive : Color.clear, lineWidth: compact ? 2 : 2.5)
             )
+            .animation(Theme.snappy, value: isSelected)
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
             .onLongPressGesture(minimumDuration: 0.35, perform: onPreview)

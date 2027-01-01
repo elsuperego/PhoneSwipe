@@ -16,6 +16,7 @@ struct SimilarView: View {
     @State private var groups: [SimilarGroup] = []
     @State private var hasScanned = false
     @State private var scanTask: Task<Void, Never>?
+    @State private var compareGroup: SimilarGroup?
 
     private var totalDuplicates: Int {
         groups.reduce(0) { $0 + $1.duplicateIds.count }
@@ -116,7 +117,11 @@ struct SimilarView: View {
                     ScrollView {
                         LazyVStack(spacing: 12) {
                             ForEach(groups) { group in
-                                SimilarGroupCard(group: group, onPreview: onPreview)
+                                SimilarGroupCard(
+                                    group: group,
+                                    onPreview: onPreview,
+                                    onCompare: { compareGroup = group }
+                                )
                             }
                         }
                         .padding(.horizontal, 12)
@@ -166,6 +171,16 @@ struct SimilarView: View {
         .onDisappear {
             scanTask?.cancel()
         }
+        .sheet(item: $compareGroup) { group in
+            if group.assets.count >= 2 {
+                CompareView(
+                    leftAsset: group.assets[0],
+                    rightAsset: group.assets[1],
+                    bestAssetId: group.bestAssetId
+                )
+                .environmentObject(store)
+            }
+        }
     }
 
     private func startScan() {
@@ -205,15 +220,21 @@ private struct SimilarGroupCard: View {
     @EnvironmentObject private var store: PhotoStore
     let group: SimilarGroup
     let onPreview: (PHAsset) -> Void
+    let onCompare: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("\(group.assets.count) foto mirip")
                     .font(.caption.bold())
                     .foregroundColor(.white)
                 Spacer()
-                Button("Tandai \(group.duplicateIds.count) duplikat") {
+                Button("Bandingkan") {
+                    onCompare()
+                }
+                .font(.caption2.weight(.bold))
+                .foregroundColor(Theme.accent)
+                Button("Tandai \(group.duplicateIds.count)") {
                     store.markIds(group.duplicateIds, selected: true)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }

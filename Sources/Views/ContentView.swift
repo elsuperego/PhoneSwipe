@@ -2,13 +2,28 @@ import Photos
 import SwiftUI
 import UIKit
 
+private struct GridCellFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var store: PhotoStore
+    @Namespace private var modeToggleNS
+
     @State private var mode: AppMode = .grid
     @State private var gridColumns: Int = 3
     @State private var lastPinchScale: CGFloat = 1.0
     @State private var showColumnBadge = false
     @State private var badgeHideTask: DispatchWorkItem?
+
+    // Drag-to-select state
+    @State private var dragSelectEnabled = false
+    @State private var visibleCellFrames: [String: CGRect] = [:]
+    @State private var dragVisitedIds: Set<String> = []
+    @State private var dragTargetState: Bool = true
 
     @State private var previewItem: PreviewItem?
     @State private var showDeleteConfirm = false
@@ -16,6 +31,8 @@ struct ContentView: View {
     @State private var showStats = false
     @State private var showSimilar = false
     @State private var showBlur = false
+    @State private var showReceipts = false
+    @State private var showAlbums = false
     @State private var showSmartCleanup = false
 
     private var columns: [GridItem] {
@@ -24,12 +41,16 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
+            Theme.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 header
                 filterRow
                 controlRow
+
+                if store.hasActiveModifiers {
+                    activeModifiersRow
+                }
 
                 if store.isIndexing {
                     indexingBanner
@@ -40,11 +61,18 @@ struct ContentView: View {
                 } else if store.itemCount == 0 {
                     emptyView
                 } else if mode == .swipe {
-                    SwipeView { asset in
-                        previewItem = PreviewItem(asset: asset)
-                    }
+                    SwipeView(
+                        onPreview: { asset in
+                            previewItem = PreviewItem(asset: asset)
+                        },
+                        onOpenBasket: {
+                            showTrashBasket = true
+                        }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .trailing)))
                 } else {
                     mediaGrid
+                        .transition(.opacity)
                 }
             }
 
@@ -55,20 +83,23 @@ struct ContentView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.78))
-                        .overlay(Capsule().stroke(Color(white: 0.3), lineWidth: 1))
+                        .background(Color.black.opacity(0.8))
+                        .overlay(Capsule().stroke(Theme.hairlineStrong, lineWidth: 1))
                         .clipShape(Capsule())
-                        .padding(.top, 118)
+                        .padding(.top, 124)
                     Spacer()
                 }
                 .allowsHitTesting(false)
-                .transition(.opacity)
+                .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
 
             if !store.selectedIds.isEmpty {
                 bottomActionBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(Theme.snappy, value: store.selectedIds.isEmpty)
+        .animation(Theme.snappy, value: store.hasActiveModifiers)
         .onAppear {
             store.checkAndRequestAccess()
         }
@@ -89,6 +120,10 @@ struct ContentView: View {
             StatsView()
                 .environmentObject(store)
         }
+        .sheet(isPresented: $showAlbums) {
+            AlbumPickerView()
+                .environmentObject(store)
+        }
         .sheet(isPresented: $showSimilar) {
             SimilarView { asset in
                 showSimilar = false
@@ -107,19 +142,32 @@ struct ContentView: View {
             }
             .environmentObject(store)
         }
+        .sheet(isPresented: $showReceipts) {
+            ReceiptScanView { asset in
+                showReceipts = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    previewItem = PreviewItem(asset: asset)
+                }
+            }
+            .environmentObject(store)
+        }
         .sheet(isPresented: $showSmartCleanup) {
             SmartCleanupView(
-                onApplyPreset: { filter, sort, targetMode, hideRev in
+                onApplyPreset: { filter, sort, sizeF, targetMode, hideRev in
+                    store.setAlbum(nil)
                     store.setMonth(nil)
+                    store.setSizeFilter(sizeF)
                     store.setFilter(filter)
                     store.setHideReviewed(hideRev)
                     store.setSort(sort)
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(Theme.spring) {
                         mode = targetMode
                     }
                 },
+                onOpenAlbums: { showAlbums = true },
                 onOpenSimilar: { showSimilar = true },
-                onOpenBlur: { showBlur = true }
+                onOpenBlur: { showBlur = true },
+                onOpenReceipts: { showReceipts = true }
             )
             .environmentObject(store)
         }
@@ -148,7 +196,7 @@ struct ContentView: View {
         HStack(alignment: .center, spacing: 8) {
             if mode == .swipe {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(Theme.spring) {
                         mode = .grid
                     }
                 } label: {
@@ -158,7 +206,7 @@ struct ContentView: View {
                         Text("Grid")
                             .font(.subheadline.weight(.semibold))
                     }
-                    .foregroundColor(.blue)
+                    .foregroundColor(Theme.accent)
                 }
                 .padding(.trailing, 2)
             }
@@ -166,68 +214,79 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("PhoneSwipe")
                     .font(.title3.bold())
-                    .foregroundColor(.white)
+                    .foregroundColor(Theme.textPrimary)
                 if store.totalBytesFreed > 0 {
                     Text("\(store.itemCount.formatted()) item · Hemat \(MediaFormatters.bytes(store.totalBytesFreed))")
-                        .font(.caption2)
-                        .foregroundColor(.green)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(Theme.keep)
                 } else {
-                    Text("\(store.itemCount.formatted()) item · \(store.activeFilter.rawValue)")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+                    Text("\(store.itemCount.formatted()) item · \(store.selectedAlbum?.title ?? store.activeFilter.rawValue)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(Theme.textSecondary)
+                        .lineLimit(1)
                 }
             }
 
             Spacer()
 
-            // Smart Cleanup Helper button ("Bantu Pilih")
+            // Bantu Pilih button
             Button {
                 showSmartCleanup = true
             } label: {
                 Image(systemName: "lightbulb.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.yellow)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(Theme.caution)
                     .frame(width: 30, height: 30)
-                    .background(Color(white: 0.14))
+                    .background(Theme.surfaceElevated)
+                    .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
                     .clipShape(Circle())
             }
-            .accessibilityLabel("Bantu pilih yang mau dihapus")
+            .accessibilityLabel("Bantu pilih")
 
             // Stats button
             Button {
                 showStats = true
             } label: {
                 Image(systemName: "chart.bar.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.blue)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(Theme.accent)
                     .frame(width: 30, height: 30)
-                    .background(Color(white: 0.14))
+                    .background(Theme.surfaceElevated)
+                    .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
                     .clipShape(Circle())
             }
             .accessibilityLabel("Statistik")
 
-            // Grid / Swipe segmented toggle
+            // Grid / Swipe animated segmented toggle
             HStack(spacing: 2) {
                 ForEach(AppMode.allCases) { targetMode in
                     let active = (mode == targetMode)
                     Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        withAnimation(Theme.spring) {
                             mode = targetMode
+                            dragSelectEnabled = false
                         }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     } label: {
-                        Image(systemName: targetMode == .grid ? "square.grid.3x3.fill" : "rectangle.stack.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(active ? .white : Color(white: 0.7))
-                            .frame(width: 34, height: 28)
-                            .background(active ? Color.blue : Color.clear)
-                            .clipShape(Capsule())
+                        ZStack {
+                            if active {
+                                Capsule()
+                                    .fill(Theme.accent)
+                                    .matchedGeometryEffect(id: "modeIndicator", in: modeToggleNS)
+                            }
+                            Image(systemName: targetMode == .grid ? "square.grid.3x3.fill" : "rectangle.stack.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(active ? .white : Theme.textSecondary)
+                        }
+                        .frame(width: 34, height: 28)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(targetMode.rawValue)
                 }
             }
             .padding(3)
-            .background(Color(white: 0.14))
+            .background(Theme.surfaceElevated)
+            .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
             .clipShape(Capsule())
         }
         .padding(.horizontal, 14)
@@ -235,21 +294,27 @@ struct ContentView: View {
         .padding(.bottom, 5)
     }
 
-    // Row 1: Category pills (all media types)
+    // Row 1: Category pills
     private var filterRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(MediaFilter.allCases) { filter in
                     let isActive = store.activeFilter == filter
                     Button {
-                        store.setFilter(filter)
+                        withAnimation(Theme.snappy) {
+                            store.setFilter(filter)
+                        }
                     } label: {
                         Text(filter.rawValue)
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(isActive ? Color.blue : Color(white: 0.14))
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6.5)
+                            .background(isActive ? Theme.accent : Theme.surfaceElevated)
                             .foregroundColor(isActive ? .white : Color(white: 0.85))
+                            .overlay(
+                                Capsule()
+                                    .stroke(isActive ? Color.clear : Theme.hairline, lineWidth: 1)
+                            )
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -260,157 +325,211 @@ struct ContentView: View {
         }
     }
 
-    // Row 2: Compact control bar — always visible, nothing hidden!
+    // Row 2: Compact scrollable control strip — all tools easy to reach
     private var controlRow: some View {
-        HStack(spacing: 6) {
-            // Month picker
-            Menu {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                // Album browser
                 Button {
-                    store.setMonth(nil)
+                    showAlbums = true
                 } label: {
-                    HStack {
-                        Text("Semua Bulan")
-                        if store.selectedMonth == nil {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-                Divider()
-                ForEach(store.availableMonths) { bucket in
-                    Button {
-                        store.setMonth(bucket)
-                    } label: {
-                        HStack {
-                            Text("\(bucket.label) (\(bucket.count.formatted()))")
-                            if store.selectedMonth?.key == bucket.key {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                controlPill(
-                    icon: "calendar",
-                    title: store.selectedMonth?.label ?? "Bulan",
-                    isActive: store.selectedMonth != nil,
-                    activeColor: .blue
-                )
-            }
-
-            // Sort picker
-            Menu {
-                ForEach(SortOption.allCases) { option in
-                    Button {
-                        store.setSort(option)
-                    } label: {
-                        HStack {
-                            Label(option.rawValue, systemImage: option.systemImage)
-                            if store.sortOption == option {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                controlPill(
-                    icon: "arrow.up.arrow.down",
-                    title: "Urut",
-                    isActive: store.sortOption != .newest,
-                    activeColor: .blue
-                )
-            }
-
-            // Hide already-reviewed toggle ("Baru")
-            Button {
-                store.setHideReviewed(!store.hideReviewed)
-            } label: {
-                controlPill(
-                    icon: store.hideReviewed ? "eye.slash.fill" : "eye",
-                    title: "Baru",
-                    isActive: store.hideReviewed,
-                    activeColor: .green
-                )
-            }
-            .buttonStyle(.plain)
-
-            // AI / Smart Scan menu (Mirip & Blur)
-            Menu {
-                Button {
-                    showSimilar = true
-                } label: {
-                    Label("Foto Mirip / Duplikat", systemImage: "square.on.square.dashed")
-                }
-                Button {
-                    showBlur = true
-                } label: {
-                    Label("Foto Blur / Goyang", systemImage: "camera.metering.none")
-                }
-            } label: {
-                controlPill(
-                    icon: "sparkles",
-                    title: "Scan",
-                    isActive: false,
-                    activeColor: .purple
-                )
-            }
-
-            Spacer(minLength: 0)
-
-            // Select All / Reset
-            if store.itemCount > 0 {
-                Button {
-                    if !store.selectedIds.isEmpty {
-                        store.clearSelection()
-                    } else {
-                        store.selectAllVisible()
-                    }
-                } label: {
-                    Text(store.selectedIds.isEmpty ? "Pilih" : "Reset")
-                        .font(.caption2.weight(.bold))
-                        .foregroundColor(store.selectedIds.isEmpty ? .blue : .red)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 5)
+                    ControlChip(
+                        icon: "folder.fill",
+                        title: store.selectedAlbum?.title ?? "Album",
+                        isActive: store.selectedAlbum != nil
+                    )
                 }
                 .buttonStyle(.plain)
+
+                // Month picker
+                Menu {
+                    Button {
+                        store.setMonth(nil)
+                    } label: {
+                        HStack {
+                            Text("Semua Bulan")
+                            if store.selectedMonth == nil { Image(systemName: "checkmark") }
+                        }
+                    }
+                    Divider()
+                    ForEach(store.availableMonths) { bucket in
+                        Button {
+                            store.setMonth(bucket)
+                        } label: {
+                            HStack {
+                                Text("\(bucket.label) (\(bucket.count.formatted()))")
+                                if store.selectedMonth?.key == bucket.key { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    ControlChip(
+                        icon: "calendar",
+                        title: store.selectedMonth?.label ?? "Bulan",
+                        isActive: store.selectedMonth != nil
+                    )
+                }
+
+                // Sort picker
+                Menu {
+                    ForEach(SortOption.allCases) { option in
+                        Button {
+                            store.setSort(option)
+                        } label: {
+                            HStack {
+                                Label(option.rawValue, systemImage: option.systemImage)
+                                if store.sortOption == option { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    ControlChip(
+                        icon: "arrow.up.arrow.down",
+                        title: store.sortOption == .newest ? "Urut" : store.sortOption.rawValue,
+                        isActive: store.sortOption != .newest
+                    )
+                }
+
+                // Size threshold filter
+                Menu {
+                    ForEach(SizeFilter.allCases) { sf in
+                        Button {
+                            store.setSizeFilter(sf)
+                        } label: {
+                            HStack {
+                                Text(sf.rawValue)
+                                if store.sizeFilter == sf { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    ControlChip(
+                        icon: "externaldrive",
+                        title: store.sizeFilter == .any ? "Ukuran" : store.sizeFilter.rawValue,
+                        isActive: store.sizeFilter != .any,
+                        activeColor: Theme.caution
+                    )
+                }
+
+                // Hide reviewed ("Baru")
+                Button {
+                    store.setHideReviewed(!store.hideReviewed)
+                } label: {
+                    ControlChip(
+                        icon: store.hideReviewed ? "eye.slash.fill" : "eye",
+                        title: "Baru",
+                        isActive: store.hideReviewed,
+                        activeColor: Theme.keep
+                    )
+                }
+                .buttonStyle(.plain)
+
+                // Smart Scan menu
+                Menu {
+                    Button { showSimilar = true } label: {
+                        Label("Foto Mirip & Bandingkan", systemImage: "square.on.square.dashed")
+                    }
+                    Button { showBlur = true } label: {
+                        Label("Foto Blur / Goyang", systemImage: "camera.metering.none")
+                    }
+                    Button { showReceipts = true } label: {
+                        Label("Struk, QRIS & OTP (OCR)", systemImage: "doc.text.viewfinder")
+                    }
+                } label: {
+                    ControlChip(icon: "sparkles", title: "Scan", isActive: false)
+                }
+
+                // Drag-to-Select toggle (Grid only)
+                if mode == .grid && store.itemCount > 0 {
+                    Button {
+                        withAnimation(Theme.snappy) {
+                            dragSelectEnabled.toggle()
+                        }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    } label: {
+                        ControlChip(
+                            icon: "hand.draw.fill",
+                            title: "Geser",
+                            isActive: dragSelectEnabled,
+                            activeColor: Theme.destructive
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Select All / Reset
+                if store.itemCount > 0 {
+                    Button {
+                        if !store.selectedIds.isEmpty {
+                            store.clearSelection()
+                        } else {
+                            store.selectAllVisible()
+                        }
+                    } label: {
+                        ControlChip(
+                            icon: store.selectedIds.isEmpty ? "checkmark.circle" : "xmark.circle",
+                            title: store.selectedIds.isEmpty ? "Pilih" : "Reset",
+                            isActive: !store.selectedIds.isEmpty,
+                            activeColor: Theme.destructive
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 2)
-        .padding(.bottom, 7)
     }
 
-    private func controlPill(icon: String, title: String, isActive: Bool, activeColor: Color) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .bold))
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
+    // Row 3: Quick removable active-modifier chips ("×")
+    private var activeModifiersRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if let album = store.selectedAlbum {
+                    RemovableFilterChip(label: "Album: \(album.title)") {
+                        store.setAlbum(nil)
+                    }
+                }
+                if let month = store.selectedMonth {
+                    RemovableFilterChip(label: month.label) {
+                        store.setMonth(nil)
+                    }
+                }
+                if store.sortOption != .newest {
+                    RemovableFilterChip(label: store.sortOption.rawValue) {
+                        store.setSort(.newest)
+                    }
+                }
+                if store.sizeFilter != .any {
+                    RemovableFilterChip(label: store.sizeFilter.rawValue, color: Theme.caution) {
+                        store.setSizeFilter(.any)
+                    }
+                }
+                if store.hideReviewed {
+                    RemovableFilterChip(label: "Hanya Baru", color: Theme.keep) {
+                        store.setHideReviewed(false)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(isActive ? activeColor.opacity(0.22) : Color(white: 0.14))
-        .foregroundColor(isActive ? activeColor : Color(white: 0.9))
-        .overlay(
-            Capsule()
-                .stroke(isActive ? activeColor.opacity(0.8) : Color.clear, lineWidth: 1)
-        )
-        .clipShape(Capsule())
     }
 
     private var indexingBanner: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 ProgressView()
-                    .scaleEffect(0.75)
-                    .tint(.blue)
-                Text("Mengurutkan \(store.sortOption.rawValue)… \(store.indexedCount.formatted()) / \(store.indexingTotal.formatted())")
-                    .font(.caption2.weight(.medium))
-                    .foregroundColor(.secondary)
+                    .scaleEffect(0.72)
+                    .tint(Theme.accent)
+                Text("Memproses \(store.indexedCount.formatted()) / \(store.indexingTotal.formatted()) item…")
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundColor(Theme.textSecondary)
                 Spacer()
             }
             ProgressView(value: store.indexingProgress)
-                .tint(.blue)
+                .tint(Theme.accent)
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 6)
@@ -432,24 +551,46 @@ struct ContentView: View {
                                 previewItem = PreviewItem(asset: asset)
                             }
                         )
-                        .id("\(gridColumns)-\(store.sortOption.rawValue)-\(store.hideReviewed)-\(store.selectedMonth?.key ?? "all")-\(asset.localIdentifier)")
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: GridCellFrameKey.self,
+                                    value: [asset.localIdentifier: geo.frame(in: .named("gridSpace"))]
+                                )
+                            }
+                        )
+                        .id("\(gridColumns)-\(store.sortOption.rawValue)-\(store.hideReviewed)-\(store.sizeFilter.rawValue)-\(store.selectedMonth?.key ?? "all")-\(store.selectedAlbum?.id ?? "all")-\(asset.localIdentifier)")
                     }
                 }
             }
+            .coordinateSpace(name: "gridSpace")
+            .onPreferenceChange(GridCellFrameKey.self) { frames in
+                visibleCellFrames = frames
+            }
             .padding(.bottom, store.selectedIds.isEmpty ? 16 : 92)
         }
+        .scrollDisabled(dragSelectEnabled)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .named("gridSpace"))
+                .onChanged { value in
+                    handleDragSelect(at: value.location)
+                }
+                .onEnded { _ in
+                    dragVisitedIds.removeAll()
+                },
+            including: dragSelectEnabled ? .all : .none
+        )
         .simultaneousGesture(
             MagnificationGesture()
                 .onChanged { value in
+                    guard !dragSelectEnabled else { return }
                     let delta = value / lastPinchScale
                     if delta > 1.24 {
-                        // Pinch out (zoom in) -> fewer columns (down to 1)
                         if gridColumns > 1 {
                             changeGridColumns(to: gridColumns - 1)
                             lastPinchScale = value
                         }
                     } else if delta < 0.78 {
-                        // Pinch in (zoom out) -> more columns (up to 5)
                         if gridColumns < 5 {
                             changeGridColumns(to: gridColumns + 1)
                             lastPinchScale = value
@@ -462,11 +603,24 @@ struct ContentView: View {
         )
     }
 
+    private func handleDragSelect(at location: CGPoint) {
+        guard let (id, _) = visibleCellFrames.first(where: { $0.value.contains(location) }) else {
+            return
+        }
+        guard !dragVisitedIds.contains(id) else { return }
+        if dragVisitedIds.isEmpty {
+            dragTargetState = !store.selectedIds.contains(id)
+        }
+        dragVisitedIds.insert(id)
+        store.markIds([id], selected: dragTargetState, respectFavoriteProtection: false)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
     private func changeGridColumns(to newCount: Int) {
         let clamped = max(1, min(5, newCount))
         guard clamped != gridColumns else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+        withAnimation(Theme.spring) {
             gridColumns = clamped
             showColumnBadge = true
         }
@@ -488,15 +642,15 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text("\(store.selectedIds.count) ditandai · ~\(MediaFormatters.bytes(store.selectedTotalBytes))")
-                            .font(.subheadline.bold())
+                            .font(.subheadline.bold().monospacedDigit())
                             .foregroundColor(.white)
                         Image(systemName: "chevron.up")
                             .font(.caption2.weight(.bold))
-                            .foregroundColor(.secondary)
+                            .foregroundColor(Theme.textSecondary)
                     }
                     Text("Ketuk untuk cek keranjang")
                         .font(.caption2)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.textSecondary)
                 }
             }
             .buttonStyle(.plain)
@@ -513,13 +667,13 @@ struct ContentView: View {
                         .padding(.vertical, 10)
                 } else {
                     Text("Hapus (\(store.selectedIds.count))")
-                        .font(.subheadline.bold())
+                        .font(.subheadline.bold().monospacedDigit())
                         .foregroundColor(.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                 }
             }
-            .background(Color.red)
+            .background(Theme.destructive)
             .clipShape(Capsule())
             .disabled(store.isDeleting)
         }
@@ -529,7 +683,7 @@ struct ContentView: View {
         .overlay(
             Rectangle()
                 .frame(height: 0.5)
-                .foregroundColor(Color(white: 0.25)),
+                .foregroundColor(Theme.hairlineStrong),
             alignment: .top
         )
     }
@@ -539,13 +693,13 @@ struct ContentView: View {
             Spacer()
             Image(systemName: "photo.on.rectangle.angled")
                 .font(.system(size: 46))
-                .foregroundColor(.secondary)
+                .foregroundColor(Theme.textTertiary)
             Text("Butuh Izin Akses Photos")
                 .font(.headline)
                 .foregroundColor(.white)
             Text("Izinkan akses penuh agar PhoneSwipe bisa menampilkan dan membersihkan semua foto & video kamu.")
                 .font(.subheadline)
-                .foregroundColor(.secondary)
+                .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
             Button("Buka Pengaturan") {
@@ -563,13 +717,13 @@ struct ContentView: View {
             Spacer()
             Image(systemName: "checkmark.seal")
                 .font(.system(size: 42))
-                .foregroundColor(.green)
+                .foregroundColor(Theme.keep)
             Text(store.hideReviewed ? "Semua item sudah direview!" : "Tidak ada item di filter ini")
                 .font(.headline)
                 .foregroundColor(.white)
-            if store.hideReviewed {
-                Button("Tampilkan Semua") {
-                    store.setHideReviewed(false)
+            if store.hasActiveModifiers {
+                Button("Reset Filter") {
+                    store.resetAllModifiers()
                 }
                 .buttonStyle(.bordered)
             }
