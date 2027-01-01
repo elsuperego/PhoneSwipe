@@ -15,6 +15,12 @@ struct AssetPreviewView: View {
     @State private var fileName: String = ""
     @State private var isLoading = true
 
+    // Zoom & pan state for photos
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var baseZoomScale: CGFloat = 1.0
+    @State private var panOffset: CGSize = .zero
+    @State private var basePanOffset: CGSize = .zero
+
     private var isVideo: Bool { asset.mediaType == .video }
     private var isScreenRecording: Bool {
         asset.mediaSubtypes.contains(.videoScreenRecording)
@@ -40,10 +46,81 @@ struct AssetPreviewView: View {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFit()
+                            .scaleEffect(zoomScale)
+                            .offset(panOffset)
+                            .gesture(
+                                MagnificationGesture()
+                                    .onChanged { value in
+                                        let next = baseZoomScale * value
+                                        zoomScale = min(5.0, max(1.0, next))
+                                        if zoomScale <= 1.01 {
+                                            panOffset = .zero
+                                            basePanOffset = .zero
+                                        }
+                                    }
+                                    .onEnded { _ in
+                                        baseZoomScale = zoomScale
+                                        if zoomScale <= 1.02 {
+                                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                                zoomScale = 1.0
+                                                baseZoomScale = 1.0
+                                                panOffset = .zero
+                                                basePanOffset = .zero
+                                            }
+                                        }
+                                    }
+                            )
+                            .simultaneousGesture(
+                                DragGesture()
+                                    .onChanged { value in
+                                        guard zoomScale > 1.02 else { return }
+                                        panOffset = CGSize(
+                                            width: basePanOffset.width + value.translation.width,
+                                            height: basePanOffset.height + value.translation.height
+                                        )
+                                    }
+                                    .onEnded { _ in
+                                        guard zoomScale > 1.02 else { return }
+                                        basePanOffset = panOffset
+                                    }
+                            )
+                            .onTapGesture(count: 2) {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                    if zoomScale > 1.2 {
+                                        zoomScale = 1.0
+                                        baseZoomScale = 1.0
+                                        panOffset = .zero
+                                        basePanOffset = .zero
+                                    } else {
+                                        zoomScale = 2.5
+                                        baseZoomScale = 2.5
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                     } else if isLoading {
                         ProgressView()
                             .tint(.white)
+                    }
+
+                    if !isVideo && zoomScale > 1.05 {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                Text(String(format: "%.1f×", zoomScale))
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.7))
+                                    .clipShape(Capsule())
+                                    .padding(10)
+                            }
+                            Spacer()
+                        }
+                        .allowsHitTesting(false)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -106,6 +183,7 @@ struct AssetPreviewView: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.ignoresSafeArea())
             .navigationTitle(isScreenRecording ? "Screen Recording" : (isVideo ? "Preview Video" : "Preview Foto"))
             .navigationBarTitleDisplayMode(.inline)
@@ -117,6 +195,18 @@ struct AssetPreviewView: View {
                         HStack(spacing: 3) {
                             Image(systemName: "chevron.left")
                             Text("Kembali")
+                        }
+                    }
+                }
+                if !isVideo && zoomScale > 1.05 {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("Reset") {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                zoomScale = 1.0
+                                baseZoomScale = 1.0
+                                panOffset = .zero
+                                basePanOffset = .zero
+                            }
                         }
                     }
                 }

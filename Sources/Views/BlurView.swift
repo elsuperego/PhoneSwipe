@@ -178,6 +178,7 @@ struct BlurView: View {
                     Spacer()
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.ignoresSafeArea())
             .navigationTitle("Deteksi Foto Blur")
             .navigationBarTitleDisplayMode(.inline)

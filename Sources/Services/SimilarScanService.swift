@@ -7,6 +7,7 @@ struct SimilarGroup: Identifiable {
     let id: String
     let assets: [PHAsset]
     let bestAssetId: String
+    let matchScores: [String: Int] // localIdentifier -> percentage (0-100)
 
     var duplicateIds: [String] {
         assets.map(\.localIdentifier).filter { $0 != bestAssetId }
@@ -14,6 +15,19 @@ struct SimilarGroup: Identifiable {
 }
 
 enum SimilarScanService {
+    private static func aspectRatio(of asset: PHAsset) -> Double {
+        guard asset.pixelHeight > 0 else { return 1.0 }
+        return Double(asset.pixelWidth) / Double(asset.pixelHeight)
+    }
+
+    private static func aspectsCompatible(_ a: PHAsset, _ b: PHAsset) -> Bool {
+        let ra = aspectRatio(of: a)
+        let rb = aspectRatio(of: b)
+        let maxR = max(ra, rb)
+        guard maxR > 0 else { return true }
+        return abs(ra - rb) / maxR <= 0.14
+    }
+
     static func scan(
         assets: [PHAsset],
         maxDistance: Float,
@@ -26,11 +40,11 @@ enum SimilarScanService {
             let manager = PHImageManager.default()
             let reqOptions = PHImageRequestOptions()
             reqOptions.isSynchronous = true
-            reqOptions.deliveryMode = .fastFormat
-            reqOptions.resizeMode = .fast
+            reqOptions.deliveryMode = .highQualityFormat
+            reqOptions.resizeMode = .exact
             reqOptions.isNetworkAccessAllowed = false
 
-            let targetSize = CGSize(width: 256, height: 256)
+            let targetSize = CGSize(width: 384, height: 384)
             var prints: [(asset: PHAsset, print: VNFeaturePrintObservation)] = []
             prints.reserveCapacity(total)
 
@@ -49,6 +63,7 @@ enum SimilarScanService {
 
                 if let cgImg {
                     let request = VNGenerateImageFeaturePrintRequest()
+                    request.revision = VNGenerateImageFeaturePrintRequestRevision1
                     let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
                     try? handler.perform([request])
                     if let obs = request.results?.first as? VNFeaturePrintObservation {
@@ -56,7 +71,7 @@ enum SimilarScanService {
                     }
                 }
 
-                if (idx + 1) % 25 == 0 || idx == total - 1 {
+                if (idx + 1) % 20 == 0 || idx == total - 1 {
                     let current = idx + 1
                     await onProgress(current, total)
                 }
@@ -64,23 +79,25 @@ enum SimilarScanService {
 
             if Task.isCancelled { return [] }
 
-            // Greedy clustering by feature-print distance
-            var clusters: [(rep: VNFeaturePrintObservation, items: [PHAsset])] = []
+            // Greedy clustering with aspect-ratio gate + Revision-1 distance scale
+            var clusters: [(repAsset: PHAsset, rep: VNFeaturePrintObservation, items: [(asset: PHAsset, dist: Float)])] = []
             for entry in prints {
                 if Task.isCancelled { return [] }
-                var matchedIndex: Int?
+                var bestMatch: (index: Int, dist: Float)?
                 for (cIdx, cluster) in clusters.enumerated() {
+                    guard aspectsCompatible(cluster.repAsset, entry.asset) else { continue }
                     var dist: Float = .greatestFiniteMagnitude
                     try? cluster.rep.computeDistance(&dist, to: entry.print)
                     if dist <= maxDistance {
-                        matchedIndex = cIdx
-                        break
+                        if bestMatch == nil || dist < bestMatch!.dist {
+                            bestMatch = (cIdx, dist)
+                        }
                     }
                 }
-                if let matchedIndex {
-                    clusters[matchedIndex].items.append(entry.asset)
+                if let match = bestMatch {
+                    clusters[match.index].items.append((entry.asset, match.dist))
                 } else {
-                    clusters.append((rep: entry.print, items: [entry.asset]))
+                    clusters.append((repAsset: entry.asset, rep: entry.print, items: [(entry.asset, 0.0)]))
                 }
             }
 
@@ -88,17 +105,23 @@ enum SimilarScanService {
                 .filter { $0.items.count >= 2 }
                 .enumerated()
                 .map { idx, cluster in
-                    let sorted = cluster.items.sorted { a, b in
-                        let areaA = a.pixelWidth * a.pixelHeight
-                        let areaB = b.pixelWidth * b.pixelHeight
+                    let sortedItems = cluster.items.sorted { a, b in
+                        let areaA = a.asset.pixelWidth * a.asset.pixelHeight
+                        let areaB = b.asset.pixelWidth * b.asset.pixelHeight
                         if areaA != areaB { return areaA > areaB }
-                        return (a.creationDate ?? .distantPast) > (b.creationDate ?? .distantPast)
+                        return (a.asset.creationDate ?? .distantPast) > (b.asset.creationDate ?? .distantPast)
                     }
-                    let bestId = sorted.first?.localIdentifier ?? ""
+                    let bestId = sortedItems.first?.asset.localIdentifier ?? ""
+                    var scores: [String: Int] = [:]
+                    for item in sortedItems {
+                        let pct = max(50, min(100, Int((1.0 - Double(item.dist) / 1.0) * 100.0)))
+                        scores[item.asset.localIdentifier] = pct
+                    }
                     return SimilarGroup(
                         id: "group-\(idx)-\(bestId)",
-                        assets: sorted,
-                        bestAssetId: bestId
+                        assets: sortedItems.map(\.asset),
+                        bestAssetId: bestId,
+                        matchScores: scores
                     )
                 }
                 .sorted { $0.assets.count > $1.assets.count }

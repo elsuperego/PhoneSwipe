@@ -67,6 +67,7 @@ struct TrashBasketView: View {
                     .background(Color(white: 0.1))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.ignoresSafeArea())
             .navigationTitle("Keranjang Hapus (\(items.count))")
             .navigationBarTitleDisplayMode(.inline)

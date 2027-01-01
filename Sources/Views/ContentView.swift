@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var showStats = false
     @State private var showSimilar = false
     @State private var showBlur = false
+    @State private var showSmartCleanup = false
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: gridColumns == 1 ? 0 : 2), count: gridColumns)
@@ -106,6 +107,22 @@ struct ContentView: View {
             }
             .environmentObject(store)
         }
+        .sheet(isPresented: $showSmartCleanup) {
+            SmartCleanupView(
+                onApplyPreset: { filter, sort, targetMode, hideRev in
+                    store.setMonth(nil)
+                    store.setFilter(filter)
+                    store.setHideReviewed(hideRev)
+                    store.setSort(sort)
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        mode = targetMode
+                    }
+                },
+                onOpenSimilar: { showSimilar = true },
+                onOpenBlur: { showBlur = true }
+            )
+            .environmentObject(store)
+        }
         .alert("Hapus \(store.selectedIds.count) item?", isPresented: $showDeleteConfirm) {
             Button("Batal", role: .cancel) {}
             Button("Hapus", role: .destructive) {
@@ -162,6 +179,19 @@ struct ContentView: View {
             }
 
             Spacer()
+
+            // Smart Cleanup Helper button ("Bantu Pilih")
+            Button {
+                showSmartCleanup = true
+            } label: {
+                Image(systemName: "lightbulb.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.yellow)
+                    .frame(width: 30, height: 30)
+                    .background(Color(white: 0.14))
+                    .clipShape(Circle())
+            }
+            .accessibilityLabel("Bantu pilih yang mau dihapus")
 
             // Stats button
             Button {

@@ -83,12 +83,12 @@ enum SimilarityPreset: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /// Maximum Vision feature-print distance for clustering (lower = stricter match).
+    /// Maximum Vision Revision-1 feature-print distance for clustering (lower = stricter match).
     var maxDistance: Float {
         switch self {
-        case .strict: return 0.35
-        case .medium: return 0.55
-        case .loose: return 0.72
+        case .strict: return 0.22
+        case .medium: return 0.36
+        case .loose: return 0.48
         }
     }
 }

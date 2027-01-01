@@ -150,6 +150,7 @@ struct SimilarView: View {
                     Spacer()
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.ignoresSafeArea())
             .navigationTitle("Foto Mirip & Duplikat")
             .navigationBarTitleDisplayMode(.inline)
@@ -244,6 +245,21 @@ private struct SimilarGroupCard: View {
                                             .padding(.vertical, 2)
                                             .background(Color.green)
                                             .foregroundColor(.black)
+                                            .clipShape(Capsule())
+                                        Spacer()
+                                    }
+                                    Spacer()
+                                }
+                                .padding(5)
+                            } else if let score = group.matchScores[asset.localIdentifier] {
+                                VStack {
+                                    HStack {
+                                        Text("\(score)% mirip")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.black.opacity(0.75))
+                                            .foregroundColor(.white)
                                             .clipShape(Capsule())
                                         Spacer()
                                     }

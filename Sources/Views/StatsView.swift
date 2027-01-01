@@ -68,6 +68,7 @@ struct StatsView: View {
                 }
             }
             .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.ignoresSafeArea())
             .navigationTitle("Statistik")
             .navigationBarTitleDisplayMode(.inline)
