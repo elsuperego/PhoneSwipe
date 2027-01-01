@@ -34,6 +34,7 @@ struct ContentView: View {
     @State private var showReceipts = false
     @State private var showAlbums = false
     @State private var showSmartCleanup = false
+    @State private var showSwipeFilters = false
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: gridColumns == 1 ? 0 : 2), count: gridColumns)
@@ -45,8 +46,13 @@ struct ContentView: View {
 
             VStack(spacing: 0) {
                 header
-                filterRow
-                controlRow
+
+                // In Grid mode, show compact filter & control rows.
+                // In Swipe mode, hide them so the card has maximum breathing room (accessible via Filter button in header).
+                if mode == .grid {
+                    filterRow
+                    controlRow
+                }
 
                 if store.hasActiveModifiers {
                     activeModifiersRow
@@ -124,6 +130,40 @@ struct ContentView: View {
             AlbumPickerView()
                 .environmentObject(store)
         }
+        .sheet(isPresented: $showSwipeFilters) {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Kategori Media")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(Theme.textSecondary)
+                        .padding(.horizontal, 14)
+                    filterRow
+                    Text("Filter & Alat")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(Theme.textSecondary)
+                        .padding(.horizontal, 14)
+                    controlRow
+                    Spacer()
+                }
+                .padding(.top, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.canvas.ignoresSafeArea())
+                .navigationTitle("Filter Swipe")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button("Selesai") { showSwipeFilters = false }
+                    }
+                    if store.hasActiveModifiers {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("Reset") { store.resetAllModifiers() }
+                                .foregroundColor(Theme.destructive)
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
         .sheet(isPresented: $showSimilar) {
             SimilarView { asset in
                 showSimilar = false
@@ -194,40 +234,43 @@ struct ContentView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 8) {
-            if mode == .swipe {
-                Button {
-                    withAnimation(Theme.spring) {
-                        mode = .grid
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "chevron.left")
-                            .font(.subheadline.weight(.bold))
-                        Text("Grid")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundColor(Theme.accent)
-                }
-                .padding(.trailing, 2)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("PhoneSwipe")
                     .font(.title3.bold())
                     .foregroundColor(Theme.textPrimary)
+                    .lineLimit(1)
                 if store.totalBytesFreed > 0 {
-                    Text("\(store.itemCount.formatted()) item · Hemat \(MediaFormatters.bytes(store.totalBytesFreed))")
+                    Text("\(store.itemCount.formatted()) · Hemat \(MediaFormatters.bytes(store.totalBytesFreed))")
                         .font(.caption2.monospacedDigit())
                         .foregroundColor(Theme.keep)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 } else {
                     Text("\(store.itemCount.formatted()) item · \(store.selectedAlbum?.title ?? store.activeFilter.rawValue)")
                         .font(.caption2.monospacedDigit())
                         .foregroundColor(Theme.textSecondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
+
+            // In Swipe mode, compact Filter button replaces the two stacked rows
+            if mode == .swipe {
+                Button {
+                    showSwipeFilters = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(store.hasActiveModifiers ? Theme.accent : .white)
+                        .frame(width: 30, height: 30)
+                        .background(store.hasActiveModifiers ? Theme.accent.opacity(0.18) : Theme.surfaceElevated)
+                        .overlay(Circle().stroke(store.hasActiveModifiers ? Theme.accent.opacity(0.55) : Theme.hairline, lineWidth: 1))
+                        .clipShape(Circle())
+                }
+                .accessibilityLabel("Filter swipe")
+            }
 
             // Bantu Pilih button
             Button {
@@ -499,21 +542,18 @@ struct ContentView: View {
     }
 
     private var indexingBanner: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                ProgressView()
-                    .scaleEffect(0.72)
-                    .tint(Theme.accent)
-                Text("Memproses \(store.indexedCount.formatted()) / \(store.indexingTotal.formatted()) item…")
-                    .font(.caption2.weight(.medium).monospacedDigit())
-                    .foregroundColor(Theme.textSecondary)
-                Spacer()
-            }
+        HStack(spacing: 8) {
+            ProgressView()
+                .scaleEffect(0.65)
+                .tint(Theme.accent)
+            Text("Memproses \(store.indexedCount.formatted()) / \(store.indexingTotal.formatted())")
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundColor(Theme.textSecondary)
             ProgressView(value: store.indexingProgress)
                 .tint(Theme.accent)
         }
         .padding(.horizontal, 14)
-        .padding(.bottom, 6)
+        .padding(.bottom, 5)
     }
 
     private var mediaGrid: some View {
