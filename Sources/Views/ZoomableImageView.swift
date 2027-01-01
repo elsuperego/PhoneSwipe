@@ -26,6 +26,8 @@ struct ZoomableImageView: UIViewRepresentable {
         scrollView.backgroundColor = .clear
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.decelerationRate = .fast
+        // Only let UIScrollView pan when zoomed in so parent card swipe tracks 1:1 at 1x
+        scrollView.panGestureRecognizer.isEnabled = false
 
         let imageView = UIImageView(image: image)
         imageView.contentMode = .scaleAspectFit
@@ -71,6 +73,7 @@ struct ZoomableImageView: UIViewRepresentable {
             imageView.image = image
             if scrollView.zoomScale != 1.0 {
                 scrollView.setZoomScale(1.0, animated: false)
+                scrollView.panGestureRecognizer.isEnabled = false
                 onZoomChange?(1.0)
             }
         }
@@ -79,6 +82,7 @@ struct ZoomableImageView: UIViewRepresentable {
         if context.coordinator.lastResetToken != resetToken {
             context.coordinator.lastResetToken = resetToken
             scrollView.setZoomScale(1.0, animated: true)
+            scrollView.panGestureRecognizer.isEnabled = false
             onZoomChange?(1.0)
         }
     }
@@ -98,6 +102,7 @@ struct ZoomableImageView: UIViewRepresentable {
         }
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            scrollView.panGestureRecognizer.isEnabled = scrollView.zoomScale > 1.02
             parent.onZoomChange?(scrollView.zoomScale)
         }
 

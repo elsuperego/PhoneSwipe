@@ -10,6 +10,8 @@ struct SwipeView: View {
 
     @State private var dragOffset: CGSize = .zero
     @State private var cardImage: UIImage?
+    @State private var nextCardImage: UIImage?
+    @State private var nextLoadedAssetId: String = ""
     @State private var cardMeta: AssetMeta?
     @State private var loadedAssetId: String = ""
     @State private var player: AVPlayer?
@@ -123,27 +125,45 @@ struct SwipeView: View {
                 }
 
                 if let asset = currentAsset {
-                    // Card stack
+                    // Card stack with live blurred preview of next photo that sharpens as you drag
                     ZStack {
                         if nextAsset != nil {
-                            RoundedRectangle(cornerRadius: 20)
-                                .fill(Theme.surface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 20)
-                                        .stroke(Theme.hairline, lineWidth: 1)
-                                )
-                                .scaleEffect(0.94 + (0.04 * max(deleteOpacity, keepOpacity)))
-                                .offset(y: 12 - (6 * max(deleteOpacity, keepOpacity)))
+                            let dragProgress = min(1.0, abs(dragOffset.width) / (swipeThreshold * 1.15))
+                            let blurRadius: CGFloat = 18.0 * (1.0 - dragProgress)
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 20)
+                                    .fill(Theme.surface)
+                                if let nextCardImage {
+                                    Image(uiImage: nextCardImage)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .clipped()
+                                        .blur(radius: blurRadius)
+                                        .opacity(0.65 + (0.35 * Double(dragProgress)))
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 20))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 20)
+                                    .stroke(Theme.hairline, lineWidth: 1)
+                            )
+                            .scaleEffect(0.94 + (0.06 * dragProgress))
+                            .offset(y: 12 - (12 * dragProgress))
                         }
 
                         swipeCard(for: asset, deleteOpacity: deleteOpacity, keepOpacity: keepOpacity)
-                            .offset(x: dragOffset.width, y: dragOffset.height * 0.16)
-                            .rotationEffect(.degrees(Double(dragOffset.width / 22)))
-                            .gesture(
-                                DragGesture(minimumDistance: 12)
+                            .offset(x: dragOffset.width, y: dragOffset.height * 0.14)
+                            .rotationEffect(.degrees(Double(dragOffset.width / 18)))
+                            .simultaneousGesture(
+                                DragGesture(minimumDistance: 6)
                                     .onChanged { value in
                                         guard cardZoomScale <= 1.03 else { return }
-                                        dragOffset = value.translation
+                                        var transaction = Transaction()
+                                        transaction.disablesAnimations = true
+                                        withTransaction(transaction) {
+                                            dragOffset = value.translation
+                                        }
                                     }
                                     .onEnded { value in
                                         guard cardZoomScale <= 1.03 else { return }
@@ -506,9 +526,15 @@ struct SwipeView: View {
         }
         let targetId = asset.localIdentifier
         loadedAssetId = targetId
-        cardImage = nil
-        cardMeta = store.cachedMetadata(for: asset)
 
+        // Promote preloaded next image instantly for zero-flash transition!
+        if nextLoadedAssetId == targetId, let preloaded = nextCardImage {
+            cardImage = preloaded
+        } else {
+            cardImage = nil
+        }
+
+        cardMeta = store.cachedMetadata(for: asset)
         store.loadMetadata(for: asset) { meta in
             if self.loadedAssetId == targetId {
                 self.cardMeta = meta
@@ -531,6 +557,35 @@ struct SwipeView: View {
                     self.cardImage = image
                 }
             }
+        }
+
+        // Preload blurred preview of the next asset behind current card
+        if let upcoming = nextAsset {
+            let upcomingId = upcoming.localIdentifier
+            if nextLoadedAssetId != upcomingId {
+                nextLoadedAssetId = upcomingId
+                nextCardImage = nil
+                let nextOpts = PHImageRequestOptions()
+                nextOpts.deliveryMode = .opportunistic
+                nextOpts.resizeMode = .fast
+                nextOpts.isNetworkAccessAllowed = false
+                let previewSide = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * 0.5 * UIScreen.main.scale
+                PHImageManager.default().requestImage(
+                    for: upcoming,
+                    targetSize: CGSize(width: previewSide, height: previewSide),
+                    contentMode: .aspectFill,
+                    options: nextOpts
+                ) { image, _ in
+                    DispatchQueue.main.async {
+                        if self.nextLoadedAssetId == upcomingId, let image {
+                            self.nextCardImage = image
+                        }
+                    }
+                }
+            }
+        } else {
+            nextLoadedAssetId = ""
+            nextCardImage = nil
         }
 
         if asset.mediaType == .video {
