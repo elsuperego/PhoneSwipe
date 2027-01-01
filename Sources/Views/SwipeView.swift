@@ -258,7 +258,7 @@ struct SwipeView: View {
                     Text("← Hapus  ·  Tengah: Skip  ·  Simpan →")
                         .font(.caption2)
                         .foregroundColor(Theme.textTertiary)
-                        .padding(.bottom, store.selectedIds.isEmpty ? 12 : 84)
+                        .padding(.bottom, 10)
                 } else {
                     Spacer()
                     Image(systemName: "checkmark.circle.fill")
