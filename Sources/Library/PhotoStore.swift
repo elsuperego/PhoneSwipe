@@ -12,6 +12,8 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     @Published var authorizationStatus: PHAuthorizationStatus = .notDetermined
     @Published var activeFilter: MediaFilter = .all
     @Published var sortOption: SortOption = .newest
+    @Published var selectedMonth: MonthBucket?
+    @Published var availableMonths: [MonthBucket] = []
     @Published var hideReviewed: Bool = false
     @Published var itemCount: Int = 0
     @Published var selectedIds: Set<String> = []
@@ -104,6 +106,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             }
 
             if !removed.isEmpty || !changes.insertedObjects.isEmpty || changes.hasIncrementalChanges {
+                self.refreshAvailableMonths()
                 self.reload()
             }
         }
@@ -132,6 +135,14 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     func setFilter(_ filter: MediaFilter) {
         guard activeFilter != filter else { return }
         activeFilter = filter
+        swipeIndex = 0
+        swipeHistory.removeAll()
+        reload()
+    }
+
+    func setMonth(_ month: MonthBucket?) {
+        guard selectedMonth?.key != month?.key else { return }
+        selectedMonth = month
         swipeIndex = 0
         swipeHistory.removeAll()
         reload()
@@ -188,41 +199,160 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         let ascending = (sortOption == .oldest)
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: ascending)]
 
+        var predicates: [NSPredicate] = []
+
         switch activeFilter {
         case .all:
             break
         case .photos:
-            options.predicate = NSPredicate(
+            predicates.append(NSPredicate(
                 format: "mediaType == %d",
                 PHAssetMediaType.image.rawValue
-            )
+            ))
         case .videos:
-            options.predicate = NSPredicate(
+            predicates.append(NSPredicate(
                 format: "mediaType == %d",
                 PHAssetMediaType.video.rawValue
-            )
+            ))
         case .screenshots:
-            options.predicate = NSPredicate(
+            predicates.append(NSPredicate(
                 format: "mediaType == %d AND (mediaSubtypes & %d) != 0",
                 PHAssetMediaType.image.rawValue,
                 PHAssetMediaSubtype.photoScreenshot.rawValue
-            )
+            ))
         case .screenRecordings:
-            options.predicate = NSPredicate(
+            predicates.append(NSPredicate(
                 format: "mediaType == %d AND (mediaSubtypes & %d) != 0",
                 PHAssetMediaType.video.rawValue,
                 PHAssetMediaSubtype.videoScreenRecording.rawValue
-            )
+            ))
+        case .shortVideos:
+            predicates.append(NSPredicate(
+                format: "mediaType == %d AND duration > 0 AND duration <= 3.0",
+                PHAssetMediaType.video.rawValue
+            ))
+        }
+
+        if let month = selectedMonth {
+            predicates.append(NSPredicate(
+                format: "creationDate >= %@ AND creationDate < %@",
+                month.startDate as NSDate,
+                month.endDate as NSDate
+            ))
+        }
+
+        if !predicates.isEmpty {
+            options.predicate = predicates.count == 1
+                ? predicates[0]
+                : NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
         }
 
         let result = PHAsset.fetchAssets(with: options)
         fetchResult = result
         imageManager.stopCachingImagesForAllAssets()
 
+        if availableMonths.isEmpty {
+            refreshAvailableMonths()
+        }
+
         if sortOption.requiresMetadataIndex {
             applyMetadataSortAndFilter()
         } else {
             rebuildDisplayIndicesForSimpleSort()
+        }
+    }
+
+    func refreshAvailableMonths() {
+        guard isAuthorized else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            let all = PHAsset.fetchAssets(with: options)
+
+            let cal = Calendar.current
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "id_ID")
+            formatter.dateFormat = "MMM yyyy"
+
+            var buckets: [String: (label: String, start: Date, end: Date, count: Int)] = [:]
+            all.enumerateObjects { asset, _, _ in
+                guard let date = asset.creationDate else { return }
+                let comps = cal.dateComponents([.year, .month], from: date)
+                guard let year = comps.year, let month = comps.month,
+                      let start = cal.date(from: comps),
+                      let end = cal.date(byAdding: .month, value: 1, to: start) else { return }
+                let key = String(format: "%04d-%02d", year, month)
+                if var existing = buckets[key] {
+                    existing.count += 1
+                    buckets[key] = existing
+                } else {
+                    buckets[key] = (formatter.string(from: start), start, end, 1)
+                }
+            }
+
+            let sorted = buckets
+                .sorted { $0.key > $1.key }
+                .map { MonthBucket(key: $0.key, label: $0.value.label, startDate: $0.value.start, endDate: $0.value.end, count: $0.value.count) }
+
+            await MainActor.run {
+                self?.availableMonths = sorted
+            }
+        }
+    }
+
+    func photoAssetsForScan(scope: ScanScope, restrictToActiveMonth: Bool) -> [PHAsset] {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        var predicates: [NSPredicate] = [
+            NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+        ]
+        if restrictToActiveMonth, let month = selectedMonth {
+            predicates.append(NSPredicate(
+                format: "creationDate >= %@ AND creationDate < %@",
+                month.startDate as NSDate,
+                month.endDate as NSDate
+            ))
+        }
+        options.predicate = predicates.count == 1
+            ? predicates[0]
+            : NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
+
+        let result = PHAsset.fetchAssets(with: options)
+        let cap = scope.limit ?? result.count
+        let take = min(result.count, cap)
+        var list: [PHAsset] = []
+        list.reserveCapacity(take)
+        for i in 0..<take {
+            list.append(result.object(at: i))
+        }
+        return list
+    }
+
+    func selectAllVisible() {
+        let count = itemCount
+        guard count > 0 else { return }
+        for i in 0..<count {
+            if let asset = asset(at: i) {
+                let id = asset.localIdentifier
+                if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
+                    selectedTotalBytes += cached.size
+                }
+            }
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    func markIds(_ ids: [String], selected: Bool) {
+        for id in ids {
+            if selected {
+                if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
+                    selectedTotalBytes += cached.size
+                }
+            } else {
+                if selectedIds.remove(id) != nil, let cached = metadataCache[id] {
+                    selectedTotalBytes = max(0, selectedTotalBytes - cached.size)
+                }
+            }
         }
     }
 

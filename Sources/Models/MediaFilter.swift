@@ -7,6 +7,7 @@ enum MediaFilter: String, CaseIterable, Identifiable {
     case videos = "Video"
     case screenshots = "Screenshot"
     case screenRecordings = "Rec"
+    case shortVideos = "< 3 dtk"
 
     var id: String { rawValue }
 }
@@ -47,6 +48,49 @@ enum AppMode: String, CaseIterable, Identifiable {
     case swipe = "Swipe"
 
     var id: String { rawValue }
+}
+
+struct MonthBucket: Identifiable, Hashable {
+    let key: String       // e.g. "2026-12"
+    let label: String     // e.g. "Des 2026"
+    let startDate: Date
+    let endDate: Date
+    let count: Int
+
+    var id: String { key }
+}
+
+enum ScanScope: String, CaseIterable, Identifiable {
+    case latest500 = "500 Terbaru"
+    case latest1500 = "1.500 Terbaru"
+    case all = "Semua"
+
+    var id: String { rawValue }
+
+    var limit: Int? {
+        switch self {
+        case .latest500: return 500
+        case .latest1500: return 1500
+        case .all: return nil
+        }
+    }
+}
+
+enum SimilarityPreset: String, CaseIterable, Identifiable {
+    case strict = "Ketat"
+    case medium = "Sedang"
+    case loose = "Longgar"
+
+    var id: String { rawValue }
+
+    /// Maximum Vision feature-print distance for clustering (lower = stricter match).
+    var maxDistance: Float {
+        switch self {
+        case .strict: return 0.35
+        case .medium: return 0.55
+        case .loose: return 0.72
+        }
+    }
 }
 
 enum MediaFormatters {

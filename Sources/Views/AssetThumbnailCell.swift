@@ -6,6 +6,7 @@ struct AssetThumbnailCell: View {
     @EnvironmentObject private var store: PhotoStore
     let asset: PHAsset
     let isSelected: Bool
+    var compact: Bool = false
     let onTap: () -> Void
     let onPreview: () -> Void
 
@@ -37,7 +38,7 @@ struct AssetThumbnailCell: View {
                 // Top badges
                 VStack {
                     HStack {
-                        if isScreenRecording {
+                        if isScreenRecording && !compact {
                             Text("REC")
                                 .font(.system(size: 9, weight: .bold))
                                 .padding(.horizontal, 4)
@@ -49,44 +50,58 @@ struct AssetThumbnailCell: View {
                         Spacer()
                         if isSelected {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 18, weight: .bold))
+                                .font(.system(size: compact ? 14 : 18, weight: .bold))
                                 .symbolRenderingMode(.palette)
                                 .foregroundStyle(.white, .red)
                         }
                     }
-                    .padding(5)
+                    .padding(compact ? 3 : 5)
                     Spacer()
 
                     // Bottom bar: preview trigger + duration badge
-                    HStack {
-                        Button(action: onPreview) {
-                            Image(systemName: isVideo ? "play.fill" : "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(5)
-                                .background(Color.black.opacity(0.6))
-                                .clipShape(Circle())
+                    if !compact {
+                        HStack {
+                            Button(action: onPreview) {
+                                Image(systemName: isVideo ? "play.fill" : "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(5)
+                                    .background(Color.black.opacity(0.6))
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer()
+
+                            if isVideo {
+                                Text(MediaFormatters.duration(asset.duration))
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.black.opacity(0.68))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                            }
                         }
-                        .buttonStyle(.plain)
-
-                        Spacer()
-
-                        if isVideo {
+                        .padding(4)
+                    } else if isVideo {
+                        HStack {
+                            Spacer()
                             Text(MediaFormatters.duration(asset.duration))
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .font(.system(size: 7.5, weight: .semibold, design: .rounded))
                                 .foregroundColor(.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
+                                .padding(.horizontal, 3)
+                                .padding(.vertical, 1)
                                 .background(Color.black.opacity(0.68))
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
                         }
+                        .padding(2)
                     }
-                    .padding(4)
                 }
             }
             .overlay(
                 Rectangle()
-                    .stroke(isSelected ? Color.red : Color.clear, lineWidth: 2.5)
+                    .stroke(isSelected ? Color.red : Color.clear, lineWidth: compact ? 2 : 2.5)
             )
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
@@ -108,8 +123,8 @@ struct AssetThumbnailCell: View {
         guard thumbnail == nil else { return }
         let scale = UIScreen.main.scale
         let target = CGSize(
-            width: max(120, size.width * scale),
-            height: max(120, size.height * scale)
+            width: max(120, min(900, size.width * scale)),
+            height: max(120, min(900, size.height * scale))
         )
         requestID = store.requestThumbnail(for: asset, targetSize: target) { image in
             DispatchQueue.main.async {

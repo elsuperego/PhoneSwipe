@@ -5,16 +5,21 @@ import UIKit
 struct ContentView: View {
     @EnvironmentObject private var store: PhotoStore
     @State private var mode: AppMode = .grid
+    @State private var gridColumns: Int = 3
+    @State private var lastPinchScale: CGFloat = 1.0
+    @State private var showColumnBadge = false
+    @State private var badgeHideTask: DispatchWorkItem?
+
     @State private var previewItem: PreviewItem?
     @State private var showDeleteConfirm = false
     @State private var showTrashBasket = false
     @State private var showStats = false
+    @State private var showSimilar = false
+    @State private var showBlur = false
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 2),
-        GridItem(.flexible(), spacing: 2),
-        GridItem(.flexible(), spacing: 2)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: gridColumns == 1 ? 0 : 2), count: gridColumns)
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -22,7 +27,8 @@ struct ContentView: View {
 
             VStack(spacing: 0) {
                 header
-                filterAndSortBar
+                filterRow
+                controlRow
 
                 if store.isIndexing {
                     indexingBanner
@@ -39,6 +45,23 @@ struct ContentView: View {
                 } else {
                     mediaGrid
                 }
+            }
+
+            if showColumnBadge {
+                VStack {
+                    Text(gridColumns == 1 ? "1 gambar per tampilan" : "Grid \(gridColumns) kolom")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.78))
+                        .overlay(Capsule().stroke(Color(white: 0.3), lineWidth: 1))
+                        .clipShape(Capsule())
+                        .padding(.top, 118)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
 
             if !store.selectedIds.isEmpty {
@@ -64,6 +87,24 @@ struct ContentView: View {
         .sheet(isPresented: $showStats) {
             StatsView()
                 .environmentObject(store)
+        }
+        .sheet(isPresented: $showSimilar) {
+            SimilarView { asset in
+                showSimilar = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    previewItem = PreviewItem(asset: asset)
+                }
+            }
+            .environmentObject(store)
+        }
+        .sheet(isPresented: $showBlur) {
+            BlurView { asset in
+                showBlur = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    previewItem = PreviewItem(asset: asset)
+                }
+            }
+            .environmentObject(store)
         }
         .alert("Hapus \(store.selectedIds.count) item?", isPresented: $showDeleteConfirm) {
             Button("Batal", role: .cancel) {}
@@ -161,53 +202,72 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
-        .padding(.bottom, 6)
+        .padding(.bottom, 5)
     }
 
-    private var filterAndSortBar: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    ForEach(MediaFilter.allCases) { filter in
-                        let isActive = store.activeFilter == filter
-                        Button {
-                            store.setFilter(filter)
-                        } label: {
-                            Text(filter.rawValue)
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(isActive ? Color.blue : Color(white: 0.14))
-                                .foregroundColor(isActive ? .white : Color(white: 0.85))
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    // Toggle: hide already reviewed items
+    // Row 1: Category pills (all media types)
+    private var filterRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(MediaFilter.allCases) { filter in
+                    let isActive = store.activeFilter == filter
                     Button {
-                        store.setHideReviewed(!store.hideReviewed)
+                        store.setFilter(filter)
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: store.hideReviewed ? "eye.slash.fill" : "eye")
-                                .font(.caption2)
-                            Text("Baru")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
-                        .background(store.hideReviewed ? Color.green.opacity(0.22) : Color(white: 0.14))
-                        .foregroundColor(store.hideReviewed ? .green : Color(white: 0.85))
-                        .overlay(
-                            Capsule()
-                                .stroke(store.hideReviewed ? Color.green.opacity(0.8) : Color.clear, lineWidth: 1)
-                        )
-                        .clipShape(Capsule())
+                        Text(filter.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(isActive ? Color.blue : Color(white: 0.14))
+                            .foregroundColor(isActive ? .white : Color(white: 0.85))
+                            .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+        }
+    }
 
+    // Row 2: Compact control bar — always visible, nothing hidden!
+    private var controlRow: some View {
+        HStack(spacing: 6) {
+            // Month picker
+            Menu {
+                Button {
+                    store.setMonth(nil)
+                } label: {
+                    HStack {
+                        Text("Semua Bulan")
+                        if store.selectedMonth == nil {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                Divider()
+                ForEach(store.availableMonths) { bucket in
+                    Button {
+                        store.setMonth(bucket)
+                    } label: {
+                        HStack {
+                            Text("\(bucket.label) (\(bucket.count.formatted()))")
+                            if store.selectedMonth?.key == bucket.key {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                controlPill(
+                    icon: "calendar",
+                    title: store.selectedMonth?.label ?? "Bulan",
+                    isActive: store.selectedMonth != nil,
+                    activeColor: .blue
+                )
+            }
+
+            // Sort picker
             Menu {
                 ForEach(SortOption.allCases) { option in
                     Button {
@@ -222,25 +282,90 @@ struct ContentView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.caption2.weight(.bold))
-                    Text("Urut")
-                        .font(.caption.weight(.semibold))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color(white: 0.16))
-                .foregroundColor(.white)
-                .overlay(
-                    Capsule()
-                        .stroke(store.sortOption == .newest ? Color.clear : Color.blue.opacity(0.8), lineWidth: 1)
+                controlPill(
+                    icon: "arrow.up.arrow.down",
+                    title: "Urut",
+                    isActive: store.sortOption != .newest,
+                    activeColor: .blue
                 )
-                .clipShape(Capsule())
+            }
+
+            // Hide already-reviewed toggle ("Baru")
+            Button {
+                store.setHideReviewed(!store.hideReviewed)
+            } label: {
+                controlPill(
+                    icon: store.hideReviewed ? "eye.slash.fill" : "eye",
+                    title: "Baru",
+                    isActive: store.hideReviewed,
+                    activeColor: .green
+                )
+            }
+            .buttonStyle(.plain)
+
+            // AI / Smart Scan menu (Mirip & Blur)
+            Menu {
+                Button {
+                    showSimilar = true
+                } label: {
+                    Label("Foto Mirip / Duplikat", systemImage: "square.on.square.dashed")
+                }
+                Button {
+                    showBlur = true
+                } label: {
+                    Label("Foto Blur / Goyang", systemImage: "camera.metering.none")
+                }
+            } label: {
+                controlPill(
+                    icon: "sparkles",
+                    title: "Scan",
+                    isActive: false,
+                    activeColor: .purple
+                )
+            }
+
+            Spacer(minLength: 0)
+
+            // Select All / Reset
+            if store.itemCount > 0 {
+                Button {
+                    if !store.selectedIds.isEmpty {
+                        store.clearSelection()
+                    } else {
+                        store.selectAllVisible()
+                    }
+                } label: {
+                    Text(store.selectedIds.isEmpty ? "Pilih" : "Reset")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(store.selectedIds.isEmpty ? .blue : .red)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .padding(.top, 2)
+        .padding(.bottom, 7)
+    }
+
+    private func controlPill(icon: String, title: String, isActive: Bool, activeColor: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .bold))
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(isActive ? activeColor.opacity(0.22) : Color(white: 0.14))
+        .foregroundColor(isActive ? activeColor : Color(white: 0.9))
+        .overlay(
+            Capsule()
+                .stroke(isActive ? activeColor.opacity(0.8) : Color.clear, lineWidth: 1)
+        )
+        .clipShape(Capsule())
     }
 
     private var indexingBanner: some View {
@@ -263,12 +388,13 @@ struct ContentView: View {
 
     private var mediaGrid: some View {
         ScrollView {
-            LazyVGrid(columns: columns, spacing: 2) {
+            LazyVGrid(columns: columns, spacing: gridColumns == 1 ? 6 : 2) {
                 ForEach(0..<store.itemCount, id: \.self) { index in
                     if let asset = store.asset(at: index) {
                         AssetThumbnailCell(
                             asset: asset,
                             isSelected: store.isSelected(asset),
+                            compact: gridColumns >= 4,
                             onTap: {
                                 store.toggleSelection(for: asset)
                             },
@@ -276,12 +402,52 @@ struct ContentView: View {
                                 previewItem = PreviewItem(asset: asset)
                             }
                         )
-                        .id("\(store.sortOption.rawValue)-\(store.hideReviewed)-\(asset.localIdentifier)")
+                        .id("\(gridColumns)-\(store.sortOption.rawValue)-\(store.hideReviewed)-\(store.selectedMonth?.key ?? "all")-\(asset.localIdentifier)")
                     }
                 }
             }
             .padding(.bottom, store.selectedIds.isEmpty ? 16 : 92)
         }
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onChanged { value in
+                    let delta = value / lastPinchScale
+                    if delta > 1.24 {
+                        // Pinch out (zoom in) -> fewer columns (down to 1)
+                        if gridColumns > 1 {
+                            changeGridColumns(to: gridColumns - 1)
+                            lastPinchScale = value
+                        }
+                    } else if delta < 0.78 {
+                        // Pinch in (zoom out) -> more columns (up to 5)
+                        if gridColumns < 5 {
+                            changeGridColumns(to: gridColumns + 1)
+                            lastPinchScale = value
+                        }
+                    }
+                }
+                .onEnded { _ in
+                    lastPinchScale = 1.0
+                }
+        )
+    }
+
+    private func changeGridColumns(to newCount: Int) {
+        let clamped = max(1, min(5, newCount))
+        guard clamped != gridColumns else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            gridColumns = clamped
+            showColumnBadge = true
+        }
+        badgeHideTask?.cancel()
+        let task = DispatchWorkItem {
+            withAnimation(.easeOut(duration: 0.25)) {
+                showColumnBadge = false
+            }
+        }
+        badgeHideTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: task)
     }
 
     private var bottomActionBar: some View {
