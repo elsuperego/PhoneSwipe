@@ -440,15 +440,16 @@ struct ContentView: View {
                                 .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
                         }
                         .foregroundColor(isActive ? .white : Theme.textSecondary)
-                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
                     }
+                    .frame(height: 36)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableScaleStyle(scale: 0.96))
             }
         }
         .padding(3)
+        .frame(height: 42)
         .background(Color(red: 0.06, green: 0.06, blue: 0.075))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairlineStrong, lineWidth: 0.75))
         .clipShape(RoundedRectangle(cornerRadius: 12))
