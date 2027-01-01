@@ -64,31 +64,20 @@ struct SwipeView: View {
             }
 
             VStack(spacing: 10) {
-                // Progress bar + counter
-                VStack(spacing: 5) {
-                    HStack {
-                        Text("\(min(store.swipeIndex + 1, max(store.itemCount, 1)).formatted()) / \(store.itemCount.formatted())")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundColor(Theme.textSecondary)
-                        Spacer()
-                        Text("Hari ini \(store.todayProgressCount)/\(store.dailyGoal)")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundColor(store.dailyGoalRatio >= 1.0 ? Theme.keep : Theme.accent)
+                // Ultra-slim 1.5px progress line (counter lives cleanly in header)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color(white: 0.14))
+                            .frame(height: 1.5)
+                        Rectangle()
+                            .fill(Color.white.opacity(0.85))
+                            .frame(width: geo.size.width * progress, height: 1.5)
+                            .animation(Theme.softEase, value: progress)
                     }
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Theme.surfaceElevated)
-                                .frame(height: 4)
-                            Capsule()
-                                .fill(Theme.accent)
-                                .frame(width: geo.size.width * progress, height: 4)
-                                .animation(Theme.softEase, value: progress)
-                        }
-                    }
-                    .frame(height: 4)
                 }
-                .padding(.horizontal, 16)
+                .frame(height: 1.5)
+                .padding(.horizontal, 14)
 
                 // Batch reminder toast every 25 marked items
                 if store.showBatchReminder {
@@ -258,7 +247,7 @@ struct SwipeView: View {
                     Text("← Hapus  ·  Tengah: Skip  ·  Simpan →")
                         .font(.caption2)
                         .foregroundColor(Theme.textTertiary)
-                        .padding(.bottom, store.selectedIds.isEmpty ? 12 : 84)
+                        .padding(.bottom, 6)
                 } else {
                     Spacer()
                     Image(systemName: "checkmark.circle.fill")

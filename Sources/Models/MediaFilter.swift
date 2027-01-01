@@ -71,6 +71,22 @@ enum AppMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum MainTab: String, CaseIterable, Identifiable {
+    case clean = "Bersih"
+    case swipe = "Swipe"
+    case grid = "Grid"
+
+    var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .clean: return "list.bullet.rectangle"
+        case .swipe: return "rectangle.stack"
+        case .grid: return "square.grid.3x3"
+        }
+    }
+}
+
 struct MonthBucket: Identifiable, Hashable {
     let key: String       // e.g. "2026-12"
     let label: String     // e.g. "Des 2026"

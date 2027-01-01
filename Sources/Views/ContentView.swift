@@ -11,10 +11,10 @@ private struct GridCellFrameKey: PreferenceKey {
 
 struct ContentView: View {
     @EnvironmentObject private var store: PhotoStore
-    @Namespace private var modeToggleNS
     @Namespace private var tabUnderlineNS
+    @Namespace private var navSwitcherNS
 
-    @State private var mode: AppMode = .grid
+    @State private var activeTab: MainTab = .swipe
     @State private var gridColumns: Int = 3
     @State private var lastPinchScale: CGFloat = 1.0
     @State private var showColumnBadge = false
@@ -35,7 +35,6 @@ struct ContentView: View {
     @State private var showBlur = false
     @State private var showReceipts = false
     @State private var showAlbums = false
-    @State private var showSmartCleanup = false
     @State private var showFilterSheet = false
 
     private var columns: [GridItem] {
@@ -43,18 +42,17 @@ struct ContentView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
             Theme.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 header
 
-                // Only a single slim underline tab bar in Grid mode; nothing stacked in Swipe mode.
-                if mode == .grid {
+                if activeTab == .grid {
                     categoryTabBar
                 }
 
-                if store.hasActiveModifiers {
+                if activeTab != .clean && store.hasActiveModifiers {
                     activeModifiersRow
                 }
 
@@ -62,28 +60,69 @@ struct ContentView: View {
                     indexingBanner
                 }
 
-                Rectangle()
-                    .fill(Theme.hairline)
-                    .frame(height: 0.5)
+                if activeTab != .swipe {
+                    Rectangle()
+                        .fill(Theme.hairline)
+                        .frame(height: 0.5)
+                }
 
                 if !store.isAuthorized {
                     permissionView
-                } else if store.itemCount == 0 {
-                    emptyView
-                } else if mode == .swipe {
-                    SwipeView(
-                        onPreview: { asset in
-                            previewItem = PreviewItem(asset: asset)
-                        },
-                        onOpenBasket: {
-                            showTrashBasket = true
-                        }
-                    )
-                    .padding(.top, 8)
-                    .transition(.opacity.combined(with: .move(edge: .trailing)))
                 } else {
-                    mediaGrid
+                    switch activeTab {
+                    case .clean:
+                        CleanHubView(
+                            onOpenPreset: { filter, sort, sizeF, targetTab, hideRev in
+                                store.setAlbum(nil)
+                                store.setMonth(nil)
+                                store.setSizeFilter(sizeF)
+                                store.setFilter(filter)
+                                store.setHideReviewed(hideRev)
+                                store.setSort(sort)
+                                withAnimation(Theme.spring) {
+                                    activeTab = targetTab
+                                }
+                            },
+                            onOpenAlbums: { showAlbums = true },
+                            onOpenSimilar: { showSimilar = true },
+                            onOpenBlur: { showBlur = true },
+                            onOpenReceipts: { showReceipts = true },
+                            onOpenStats: { showStats = true }
+                        )
                         .transition(.opacity)
+
+                    case .swipe:
+                        if store.itemCount == 0 {
+                            emptyView
+                        } else {
+                            SwipeView(
+                                onPreview: { asset in
+                                    previewItem = PreviewItem(asset: asset, allowNavigation: true)
+                                },
+                                onOpenBasket: {
+                                    showTrashBasket = true
+                                }
+                            )
+                            .transition(.opacity)
+                        }
+
+                    case .grid:
+                        if store.itemCount == 0 {
+                            emptyView
+                        } else {
+                            mediaGrid
+                                .transition(.opacity)
+                        }
+                    }
+                }
+
+                // Smart bottom-bar swap: never stacks 2 bars!
+                if !store.selectedIds.isEmpty {
+                    bottomSwapDeleteBar
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    floatingBottomSwitcher
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
 
@@ -94,8 +133,8 @@ struct ContentView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.82))
-                        .overlay(Capsule().stroke(Theme.hairlineStrong, lineWidth: 1))
+                        .background(Color.black.opacity(0.84))
+                        .overlay(Capsule().stroke(Theme.hairlineStrong, lineWidth: 0.75))
                         .clipShape(Capsule())
                         .padding(.top, 98)
                     Spacer()
@@ -103,14 +142,10 @@ struct ContentView: View {
                 .allowsHitTesting(false)
                 .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
-
-            if !store.selectedIds.isEmpty {
-                bottomActionBar
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
         }
         .animation(Theme.snappy, value: store.selectedIds.isEmpty)
         .animation(Theme.snappy, value: store.hasActiveModifiers)
+        .animation(Theme.softEase, value: activeTab)
         .onAppear {
             store.checkAndRequestAccess()
         }
@@ -181,26 +216,6 @@ struct ContentView: View {
             }
             .environmentObject(store)
         }
-        .sheet(isPresented: $showSmartCleanup) {
-            SmartCleanupView(
-                onApplyPreset: { filter, sort, sizeF, targetMode, hideRev in
-                    store.setAlbum(nil)
-                    store.setMonth(nil)
-                    store.setSizeFilter(sizeF)
-                    store.setFilter(filter)
-                    store.setHideReviewed(hideRev)
-                    store.setSort(sort)
-                    withAnimation(Theme.spring) {
-                        mode = targetMode
-                    }
-                },
-                onOpenAlbums: { showAlbums = true },
-                onOpenSimilar: { showSimilar = true },
-                onOpenBlur: { showBlur = true },
-                onOpenReceipts: { showReceipts = true }
-            )
-            .environmentObject(store)
-        }
         .alert("Hapus \(store.selectedIds.count) item?", isPresented: $showDeleteConfirm) {
             Button("Batal", role: .cancel) {}
             Button("Hapus", role: .destructive) {
@@ -222,119 +237,111 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Minimal Outline Header
+    // MARK: - Quiet Single-Line Header (7pt square-rounded outline buttons)
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 6) {
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("PhoneSwipe")
+                Text(activeTab == .swipe ? "PhoneSwipe" : activeTab.rawValue)
                     .font(.system(size: 19, weight: .bold))
+                    .tracking(-0.35)
                     .foregroundColor(Theme.textPrimary)
                     .lineLimit(1)
-                if store.totalBytesFreed > 0 {
-                    Text("\(store.itemCount.formatted()) · Hemat \(MediaFormatters.bytes(store.totalBytesFreed))")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundColor(Theme.keep)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                } else {
-                    Text("\(store.itemCount.formatted()) item · \(store.selectedAlbum?.title ?? store.activeFilter.rawValue)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundColor(Theme.textSecondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
+
+                headerSubtitle
             }
 
             Spacer(minLength: 4)
 
-            if mode == .swipe && store.itemCount > 1 {
-                headerIconButton(systemName: "shuffle", label: "Acak") {
-                    withAnimation(Theme.spring) {
-                        store.jumpToRandomSwipe()
-                    }
+            if activeTab == .clean {
+                squareIconButton(systemName: "gearshape", label: "Statistik dan pengaturan") {
+                    showStats = true
                 }
-            }
-
-            // Unified Filter & Tools outline button
-            Button {
-                showFilterSheet = true
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 15, weight: .regular))
-                        .foregroundColor(store.hasActiveModifiers ? Theme.accent : Color(white: 0.9))
-                        .frame(width: 32, height: 32)
-                    if store.hasActiveModifiers {
-                        Circle()
-                            .fill(Theme.accent)
-                            .frame(width: 6, height: 6)
-                            .offset(x: -5, y: 6)
-                    }
-                }
-            }
-            .buttonStyle(PressableScaleStyle())
-            .accessibilityLabel("Filter dan alat")
-
-            headerIconButton(systemName: "lightbulb", label: "Bantu pilih") {
-                showSmartCleanup = true
-            }
-
-            headerIconButton(systemName: "chart.bar", label: "Statistik") {
-                showStats = true
-            }
-
-            // Minimal outline Grid / Swipe toggle
-            HStack(spacing: 0) {
-                ForEach(AppMode.allCases) { targetMode in
-                    let active = (mode == targetMode)
-                    Button {
+            } else if activeTab == .swipe {
+                if store.itemCount > 1 {
+                    squareIconButton(systemName: "shuffle", label: "Acak") {
                         withAnimation(Theme.spring) {
-                            mode = targetMode
+                            store.jumpToRandomSwipe()
                         }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    } label: {
-                        ZStack {
-                            if active {
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(Theme.hairlineStrong, lineWidth: 1)
-                                    .background(Theme.surfaceElevated.clipShape(RoundedRectangle(cornerRadius: 7)))
-                                    .matchedGeometryEffect(id: "modeOutline", in: modeToggleNS)
-                            }
-                            Image(systemName: targetMode == .grid ? "square.grid.3x3" : "rectangle.stack")
-                                .font(.system(size: 13.5, weight: active ? .semibold : .regular))
-                                .foregroundColor(active ? .white : Theme.textSecondary)
-                        }
-                        .frame(width: 30, height: 28)
                     }
-                    .buttonStyle(PressableScaleStyle(scale: 0.9))
-                    .accessibilityLabel(targetMode.rawValue)
                 }
+                filterSquareButton
+            } else {
+                squareIconButton(systemName: "folder", label: "Album") {
+                    showAlbums = true
+                }
+                filterSquareButton
             }
-            .padding(2)
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.hairline, lineWidth: 1))
         }
         .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.top, 6)
+        .padding(.bottom, activeTab == .grid ? 4 : 6)
     }
 
-    private func headerIconButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+    @ViewBuilder
+    private var headerSubtitle: some View {
+        switch activeTab {
+        case .clean:
+            Text("\(store.itemCount.formatted()) item tersisa")
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(Theme.textSecondary)
+                .lineLimit(1)
+        case .swipe:
+            Text("\(min(store.swipeIndex + 1, max(store.itemCount, 1)).formatted()) / \(store.itemCount.formatted()) · Tersimpan")
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(Theme.textSecondary)
+                .lineLimit(1)
+        case .grid:
+            Text(store.totalBytesFreed > 0
+                 ? "\(store.itemCount.formatted()) item · Hemat \(MediaFormatters.bytes(store.totalBytesFreed))"
+                 : "\(store.itemCount.formatted()) item · Pinch 1–5 kolom")
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(store.totalBytesFreed > 0 ? Theme.keep : Theme.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+        }
+    }
+
+    private func squareIconButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 15, weight: .regular))
+                .font(.system(size: 13.5, weight: .regular))
                 .foregroundColor(Color(white: 0.9))
-                .frame(width: 32, height: 32)
+                .frame(width: 30, height: 30)
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.hairlineStrong, lineWidth: 0.75))
         }
         .buttonStyle(PressableScaleStyle())
         .accessibilityLabel(label)
     }
 
-    // MARK: - Single Slim Underline Category Bar
+    private var filterSquareButton: some View {
+        Button {
+            showFilterSheet = true
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 13.5, weight: .regular))
+                    .foregroundColor(store.hasActiveModifiers ? .white : Color(white: 0.9))
+                    .frame(width: 30, height: 30)
+                    .background(store.hasActiveModifiers ? Theme.surfaceElevated : Color.clear)
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(store.hasActiveModifiers ? Color.white.opacity(0.45) : Theme.hairlineStrong, lineWidth: 0.75))
+                if store.hasActiveModifiers {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 5, height: 5)
+                        .offset(x: -4, y: 4)
+                }
+            }
+        }
+        .buttonStyle(PressableScaleStyle())
+        .accessibilityLabel("Filter dan alat")
+    }
+
+    // MARK: - Slim Underline Category Bar (Grid only)
 
     private var categoryTabBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 18) {
+            HStack(spacing: 16) {
                 ForEach(MediaFilter.allCases) { filter in
                     let isActive = store.activeFilter == filter
                     Button {
@@ -342,18 +349,18 @@ struct ContentView: View {
                             store.setFilter(filter)
                         }
                     } label: {
-                        VStack(spacing: 6) {
+                        VStack(spacing: 5) {
                             Text(filter.rawValue)
-                                .font(.system(size: 13, weight: isActive ? .semibold : .regular))
+                                .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
                                 .foregroundColor(isActive ? Theme.textPrimary : Theme.textSecondary)
                             ZStack {
                                 Rectangle()
                                     .fill(Color.clear)
-                                    .frame(height: 2)
+                                    .frame(height: 1.5)
                                 if isActive {
                                     Capsule()
                                         .fill(Theme.textPrimary)
-                                        .frame(height: 2)
+                                        .frame(height: 1.5)
                                         .matchedGeometryEffect(id: "tabLine", in: tabUnderlineNS)
                                 }
                             }
@@ -367,7 +374,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Active Modifier Chips (only shown when filtered)
+    // MARK: - Active Modifier Chips
 
     private var activeModifiersRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -389,23 +396,122 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5)
         }
     }
 
     private var indexingBanner: some View {
         HStack(spacing: 8) {
             ProgressView()
-                .scaleEffect(0.65)
-                .tint(Theme.accent)
+                .scaleEffect(0.62)
+                .tint(.white)
             Text("Memproses \(store.indexedCount.formatted()) / \(store.indexingTotal.formatted())")
                 .font(.caption2.weight(.medium).monospacedDigit())
                 .foregroundColor(Theme.textSecondary)
             ProgressView(value: store.indexingProgress)
-                .tint(Theme.accent)
+                .tint(.white)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Slim Floating Bottom Switcher (~38pt)
+
+    private var floatingBottomSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(MainTab.allCases) { tab in
+                let isActive = (activeTab == tab)
+                Button {
+                    withAnimation(Theme.snappy) {
+                        activeTab = tab
+                    }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    ZStack {
+                        if isActive {
+                            RoundedRectangle(cornerRadius: 9)
+                                .fill(Color(red: 0.13, green: 0.13, blue: 0.15))
+                                .matchedGeometryEffect(id: "navPill", in: navSwitcherNS)
+                        }
+                        HStack(spacing: 5) {
+                            Image(systemName: tab.systemImage)
+                                .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+                            Text(tab.rawValue)
+                                .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                        }
+                        .foregroundColor(isActive ? .white : Theme.textSecondary)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableScaleStyle(scale: 0.96))
+            }
+        }
+        .padding(3)
+        .background(Color(red: 0.06, green: 0.06, blue: 0.075))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairlineStrong, lineWidth: 0.75))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - Smart Swap Delete Bar (Replaces Switcher)
+
+    private var bottomSwapDeleteBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                showTrashBasket = true
+            } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text("\(store.selectedIds.count) dipilih · ~\(MediaFormatters.bytes(store.selectedTotalBytes))")
+                            .font(.subheadline.bold().monospacedDigit())
+                            .foregroundColor(.white)
+                        Image(systemName: "chevron.up")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                    Text("Ketuk untuk cek keranjang")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textSecondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Button {
+                showDeleteConfirm = true
+            } label: {
+                if store.isDeleting {
+                    ProgressView()
+                        .tint(Theme.destructive)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                } else {
+                    Text("Hapus (\(store.selectedIds.count))")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundColor(Theme.destructive)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                }
+            }
+            .background(Theme.destructive.opacity(0.14))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.destructive.opacity(0.8), lineWidth: 0.75))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .buttonStyle(PressableScaleStyle())
+            .disabled(store.isDeleting)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color(red: 0.07, green: 0.07, blue: 0.085))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairlineStrong, lineWidth: 0.75))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
     }
 
     // MARK: - Unified Filter & Tools Sheet
@@ -413,7 +519,7 @@ struct ContentView: View {
     private var filterSheet: some View {
         NavigationStack {
             List {
-                if mode == .swipe {
+                if activeTab == .swipe {
                     Section("Kategori") {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -503,7 +609,7 @@ struct ContentView: View {
                 }
                 .listRowBackground(Theme.surface)
 
-                Section("Scan Pintar (Offline)") {
+                Section("Scan Offline") {
                     Button {
                         showFilterSheet = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showSimilar = true }
@@ -596,7 +702,7 @@ struct ContentView: View {
                                 store.toggleSelection(for: asset)
                             },
                             onPreview: {
-                                previewItem = PreviewItem(asset: asset)
+                                previewItem = PreviewItem(asset: asset, allowNavigation: true)
                             }
                         )
                         .background(
@@ -615,7 +721,7 @@ struct ContentView: View {
             .onPreferenceChange(GridCellFrameKey.self) { frames in
                 visibleCellFrames = frames
             }
-            .padding(.bottom, store.selectedIds.isEmpty ? 16 : 92)
+            .padding(.bottom, 10)
         }
         .scrollDisabled(isDragSelecting)
         .simultaneousGesture(
@@ -688,61 +794,6 @@ struct ContentView: View {
         }
         badgeHideTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: task)
-    }
-
-    private var bottomActionBar: some View {
-        HStack(spacing: 12) {
-            Button {
-                showTrashBasket = true
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text("\(store.selectedIds.count) ditandai · ~\(MediaFormatters.bytes(store.selectedTotalBytes))")
-                            .font(.subheadline.bold().monospacedDigit())
-                            .foregroundColor(.white)
-                        Image(systemName: "chevron.up")
-                            .font(.caption2.weight(.bold))
-                            .foregroundColor(Theme.textSecondary)
-                    }
-                    Text("Ketuk untuk cek keranjang")
-                        .font(.caption2)
-                        .foregroundColor(Theme.textSecondary)
-                }
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            Button {
-                showDeleteConfirm = true
-            } label: {
-                if store.isDeleting {
-                    ProgressView()
-                        .tint(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                } else {
-                    Text("Hapus (\(store.selectedIds.count))")
-                        .font(.subheadline.bold().monospacedDigit())
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                }
-            }
-            .background(Theme.destructive)
-            .clipShape(Capsule())
-            .buttonStyle(PressableScaleStyle())
-            .disabled(store.isDeleting)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial)
-        .overlay(
-            Rectangle()
-                .frame(height: 0.5)
-                .foregroundColor(Theme.hairlineStrong),
-            alignment: .top
-        )
     }
 
     private var permissionView: some View {
