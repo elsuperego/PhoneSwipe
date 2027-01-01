@@ -125,59 +125,68 @@ struct SwipeView: View {
                 }
 
                 if let asset = currentAsset {
-                    // Card stack with live blurred preview of next photo that sharpens as you drag
-                    ZStack {
-                        if nextAsset != nil {
-                            let dragProgress = min(1.0, abs(dragOffset.width) / (swipeThreshold * 1.15))
-                            let blurRadius: CGFloat = 18.0 * (1.0 - dragProgress)
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 20)
-                                    .fill(Theme.surface)
-                                if let nextCardImage {
-                                    Image(uiImage: nextCardImage)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        .clipped()
-                                        .blur(radius: blurRadius)
-                                        .opacity(0.65 + (0.35 * Double(dragProgress)))
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 20))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 20)
-                                    .stroke(Theme.hairline, lineWidth: 1)
-                            )
-                            .scaleEffect(0.94 + (0.06 * dragProgress))
-                            .offset(y: 12 - (12 * dragProgress))
-                        }
+                    // Card stack strictly bounded by GeometryReader so tall/wide photos & videos
+                    // NEVER push the header or bottom bar off-screen.
+                    GeometryReader { cardGeo in
+                        let cardW = cardGeo.size.width
+                        let cardH = cardGeo.size.height
 
-                        swipeCard(for: asset, deleteOpacity: deleteOpacity, keepOpacity: keepOpacity)
-                            .offset(x: dragOffset.width, y: dragOffset.height * 0.14)
-                            .rotationEffect(.degrees(Double(dragOffset.width / 18)))
-                            .simultaneousGesture(
-                                DragGesture(minimumDistance: 6)
-                                    .onChanged { value in
-                                        guard cardZoomScale <= 1.03 else { return }
-                                        var transaction = Transaction()
-                                        transaction.disablesAnimations = true
-                                        withTransaction(transaction) {
-                                            dragOffset = value.translation
-                                        }
+                        ZStack {
+                            if nextAsset != nil {
+                                let dragProgress = min(1.0, abs(dragOffset.width) / (swipeThreshold * 1.15))
+                                let blurRadius: CGFloat = 18.0 * (1.0 - dragProgress)
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 20)
+                                        .fill(Theme.surface)
+                                    if let nextCardImage {
+                                        Image(uiImage: nextCardImage)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: cardW, height: cardH)
+                                            .clipped()
+                                            .blur(radius: blurRadius)
+                                            .opacity(0.65 + (0.35 * Double(dragProgress)))
                                     }
-                                    .onEnded { value in
-                                        guard cardZoomScale <= 1.03 else { return }
-                                        if value.translation.width < -swipeThreshold {
-                                            completeSwipe(markForDelete: true)
-                                        } else if value.translation.width > swipeThreshold {
-                                            completeSwipe(markForDelete: false)
-                                        } else {
-                                            withAnimation(Theme.spring) {
-                                                dragOffset = .zero
+                                }
+                                .frame(width: cardW, height: cardH)
+                                .clipShape(RoundedRectangle(cornerRadius: 20))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 20)
+                                        .stroke(Theme.hairline, lineWidth: 1)
+                                )
+                                .scaleEffect(0.94 + (0.06 * dragProgress))
+                                .offset(y: 12 - (12 * dragProgress))
+                            }
+
+                            swipeCard(for: asset, deleteOpacity: deleteOpacity, keepOpacity: keepOpacity)
+                                .frame(width: cardW, height: cardH)
+                                .offset(x: dragOffset.width, y: dragOffset.height * 0.14)
+                                .rotationEffect(.degrees(Double(dragOffset.width / 18)))
+                                .simultaneousGesture(
+                                    DragGesture(minimumDistance: 6)
+                                        .onChanged { value in
+                                            guard cardZoomScale <= 1.03 else { return }
+                                            var transaction = Transaction()
+                                            transaction.disablesAnimations = true
+                                            withTransaction(transaction) {
+                                                dragOffset = value.translation
                                             }
                                         }
-                                    }
-                            )
+                                        .onEnded { value in
+                                            guard cardZoomScale <= 1.03 else { return }
+                                            if value.translation.width < -swipeThreshold {
+                                                completeSwipe(markForDelete: true)
+                                            } else if value.translation.width > swipeThreshold {
+                                                completeSwipe(markForDelete: false)
+                                            } else {
+                                                withAnimation(Theme.spring) {
+                                                    dragOffset = .zero
+                                                }
+                                            }
+                                        }
+                                )
+                        }
+                        .frame(width: cardW, height: cardH)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 16)
