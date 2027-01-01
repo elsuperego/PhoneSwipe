@@ -19,11 +19,11 @@ struct ContentView: View {
     @State private var showColumnBadge = false
     @State private var badgeHideTask: DispatchWorkItem?
 
-    // Drag-to-select state
-    @State private var dragSelectEnabled = false
+    // Automatic drag-to-select state (active whenever multi-select is active)
     @State private var visibleCellFrames: [String: CGRect] = [:]
     @State private var dragVisitedIds: Set<String> = []
     @State private var dragTargetState: Bool = true
+    @State private var isDragSelecting = false
 
     @State private var previewItem: PreviewItem?
     @State private var showDeleteConfirm = false
@@ -264,7 +264,6 @@ struct ContentView: View {
                     Button {
                         withAnimation(Theme.spring) {
                             mode = targetMode
-                            dragSelectEnabled = false
                         }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     } label: {
@@ -439,24 +438,6 @@ struct ContentView: View {
                     ControlChip(icon: "sparkles", title: "Scan", isActive: false)
                 }
 
-                // Drag-to-Select toggle (Grid only)
-                if mode == .grid && store.itemCount > 0 {
-                    Button {
-                        withAnimation(Theme.snappy) {
-                            dragSelectEnabled.toggle()
-                        }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    } label: {
-                        ControlChip(
-                            icon: "hand.draw.fill",
-                            title: "Geser",
-                            isActive: dragSelectEnabled,
-                            activeColor: Theme.destructive
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-
                 // Select All / Reset
                 if store.itemCount > 0 {
                     Button {
@@ -569,21 +550,31 @@ struct ContentView: View {
             }
             .padding(.bottom, store.selectedIds.isEmpty ? 16 : 92)
         }
-        .scrollDisabled(dragSelectEnabled)
+        .scrollDisabled(isDragSelecting)
         .simultaneousGesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .named("gridSpace"))
+            DragGesture(minimumDistance: 10, coordinateSpace: .named("gridSpace"))
                 .onChanged { value in
+                    // Automatically enable sweep-select when items are already selected
+                    // and the user drags horizontally across cells (keeps vertical scroll smooth).
+                    guard !store.selectedIds.isEmpty else { return }
+                    if !isDragSelecting {
+                        let dx = abs(value.translation.width)
+                        let dy = abs(value.translation.height)
+                        guard dx > 12 && dx > dy * 1.15 else { return }
+                        isDragSelecting = true
+                        handleDragSelect(at: value.startLocation)
+                    }
                     handleDragSelect(at: value.location)
                 }
                 .onEnded { _ in
+                    isDragSelecting = false
                     dragVisitedIds.removeAll()
-                },
-            including: dragSelectEnabled ? .all : .none
+                }
         )
         .simultaneousGesture(
             MagnificationGesture()
                 .onChanged { value in
-                    guard !dragSelectEnabled else { return }
+                    guard !isDragSelecting else { return }
                     let delta = value / lastPinchScale
                     if delta > 1.24 {
                         if gridColumns > 1 {
