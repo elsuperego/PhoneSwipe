@@ -82,3 +82,13 @@ struct RemovableFilterChip: View {
         .transition(.scale(scale: 0.85).combined(with: .opacity))
     }
 }
+
+struct PressableScaleStyle: ButtonStyle {
+    var scale: CGFloat = 0.92
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1.0)
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
+            .animation(.spring(response: 0.18, dampingFraction: 0.75), value: configuration.isPressed)
+    }
+}

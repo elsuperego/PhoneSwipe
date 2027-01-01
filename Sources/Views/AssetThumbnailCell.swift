@@ -32,6 +32,7 @@ struct AssetThumbnailCell: View {
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
+                        .transition(.opacity)
                 }
 
                 if isSelected {
@@ -153,7 +154,9 @@ struct AssetThumbnailCell: View {
         )
         requestID = store.requestThumbnail(for: asset, targetSize: target) { image in
             DispatchQueue.main.async {
-                self.thumbnail = image
+                withAnimation(.easeOut(duration: 0.16)) {
+                    self.thumbnail = image
+                }
             }
         }
     }

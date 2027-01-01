@@ -717,7 +717,11 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     }
 
     func selectAllVisible() {
-        let count = itemCount
+        selectTop(itemCount)
+    }
+
+    func selectTop(_ limit: Int) {
+        let count = min(itemCount, max(0, limit))
         guard count > 0 else { return }
         for i in 0..<count {
             if let asset = asset(at: i) {
@@ -729,6 +733,16 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             }
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    func jumpToRandomSwipe() {
+        guard itemCount > 1 else { return }
+        var next = Int.random(in: 0..<itemCount)
+        if next == swipeIndex {
+            next = (next + 1) % itemCount
+        }
+        swipeIndex = next
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     func markIds(_ ids: [String], selected: Bool, respectFavoriteProtection: Bool = true) {

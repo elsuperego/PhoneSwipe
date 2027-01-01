@@ -181,21 +181,21 @@ struct SwipeView: View {
                         }
 
                         circleAction(
-                            icon: "trash.fill",
+                            icon: "trash",
                             size: 58,
                             color: Theme.destructive,
-                            fill: Theme.destructive.opacity(0.14),
-                            stroke: Theme.destructive.opacity(0.85),
+                            fill: Theme.destructive.opacity(0.12),
+                            stroke: Theme.destructive.opacity(0.8),
                             iconSize: 21
                         ) {
                             completeSwipe(markForDelete: true)
                         }
 
                         circleAction(
-                            icon: "forward.fill",
+                            icon: "forward",
                             size: 42,
                             color: Theme.textSecondary,
-                            fill: Theme.surfaceElevated,
+                            fill: Color.clear,
                             stroke: Theme.hairlineStrong,
                             iconSize: 13
                         ) {
@@ -206,18 +206,18 @@ struct SwipeView: View {
                             icon: "checkmark",
                             size: 58,
                             color: Theme.keep,
-                            fill: Theme.keep.opacity(0.14),
-                            stroke: Theme.keep.opacity(0.85),
+                            fill: Theme.keep.opacity(0.12),
+                            stroke: Theme.keep.opacity(0.8),
                             iconSize: 21
                         ) {
                             completeSwipe(markForDelete: false)
                         }
 
                         circleAction(
-                            icon: asset.mediaType == .video ? "play.fill" : "arrow.up.left.and.arrow.down.right",
+                            icon: asset.mediaType == .video ? "play" : "arrow.up.left.and.arrow.down.right",
                             size: 44,
                             color: .white,
-                            fill: Theme.surfaceElevated,
+                            fill: Color.clear,
                             stroke: Theme.hairlineStrong
                         ) {
                             stopVideo()
@@ -279,6 +279,7 @@ struct SwipeView: View {
                 .clipShape(Circle())
         }
         .disabled(disabled)
+        .buttonStyle(PressableScaleStyle())
     }
 
     private func swipeCard(for asset: PHAsset, deleteOpacity: Double, keepOpacity: Double) -> some View {
@@ -330,7 +331,7 @@ struct SwipeView: View {
                             player?.isMuted = isMuted
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         } label: {
-                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            Image(systemName: isMuted ? "speaker.slash" : "speaker.wave.2")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundColor(.white)
                                 .padding(9)

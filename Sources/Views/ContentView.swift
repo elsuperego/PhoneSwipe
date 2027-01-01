@@ -12,6 +12,7 @@ private struct GridCellFrameKey: PreferenceKey {
 struct ContentView: View {
     @EnvironmentObject private var store: PhotoStore
     @Namespace private var modeToggleNS
+    @Namespace private var tabUnderlineNS
 
     @State private var mode: AppMode = .grid
     @State private var gridColumns: Int = 3
@@ -34,7 +35,7 @@ struct ContentView: View {
     @State private var showReceipts = false
     @State private var showAlbums = false
     @State private var showSmartCleanup = false
-    @State private var showSwipeFilters = false
+    @State private var showFilterSheet = false
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: gridColumns == 1 ? 0 : 2), count: gridColumns)
@@ -47,11 +48,9 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 header
 
-                // In Grid mode, show compact filter & control rows.
-                // In Swipe mode, hide them so the card has maximum breathing room (accessible via Filter button in header).
+                // Only a single slim underline tab bar in Grid mode; nothing stacked in Swipe mode.
                 if mode == .grid {
-                    filterRow
-                    controlRow
+                    categoryTabBar
                 }
 
                 if store.hasActiveModifiers {
@@ -61,6 +60,10 @@ struct ContentView: View {
                 if store.isIndexing {
                     indexingBanner
                 }
+
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(height: 0.5)
 
                 if !store.isAuthorized {
                     permissionView
@@ -75,6 +78,7 @@ struct ContentView: View {
                             showTrashBasket = true
                         }
                     )
+                    .padding(.top, 8)
                     .transition(.opacity.combined(with: .move(edge: .trailing)))
                 } else {
                     mediaGrid
@@ -89,10 +93,10 @@ struct ContentView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.8))
+                        .background(Color.black.opacity(0.82))
                         .overlay(Capsule().stroke(Theme.hairlineStrong, lineWidth: 1))
                         .clipShape(Capsule())
-                        .padding(.top, 124)
+                        .padding(.top, 98)
                     Spacer()
                 }
                 .allowsHitTesting(false)
@@ -130,39 +134,9 @@ struct ContentView: View {
             AlbumPickerView()
                 .environmentObject(store)
         }
-        .sheet(isPresented: $showSwipeFilters) {
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Kategori Media")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(Theme.textSecondary)
-                        .padding(.horizontal, 14)
-                    filterRow
-                    Text("Filter & Alat")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(Theme.textSecondary)
-                        .padding(.horizontal, 14)
-                    controlRow
-                    Spacer()
-                }
-                .padding(.top, 16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.canvas.ignoresSafeArea())
-                .navigationTitle("Filter Swipe")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button("Selesai") { showSwipeFilters = false }
-                    }
-                    if store.hasActiveModifiers {
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("Reset") { store.resetAllModifiers() }
-                                .foregroundColor(Theme.destructive)
-                        }
-                    }
-                }
-            }
-            .presentationDetents([.medium])
+        .sheet(isPresented: $showFilterSheet) {
+            filterSheet
+                .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showSimilar) {
             SimilarView { asset in
@@ -232,11 +206,13 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Minimal Outline Header
+
     private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("PhoneSwipe")
-                    .font(.title3.bold())
+                    .font(.system(size: 19, weight: .bold))
                     .foregroundColor(Theme.textPrimary)
                     .lineLimit(1)
                 if store.totalBytesFreed > 0 {
@@ -256,52 +232,44 @@ struct ContentView: View {
 
             Spacer(minLength: 4)
 
-            // In Swipe mode, compact Filter button replaces the two stacked rows
-            if mode == .swipe {
-                Button {
-                    showSwipeFilters = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(store.hasActiveModifiers ? Theme.accent : .white)
-                        .frame(width: 30, height: 30)
-                        .background(store.hasActiveModifiers ? Theme.accent.opacity(0.18) : Theme.surfaceElevated)
-                        .overlay(Circle().stroke(store.hasActiveModifiers ? Theme.accent.opacity(0.55) : Theme.hairline, lineWidth: 1))
-                        .clipShape(Circle())
+            if mode == .swipe && store.itemCount > 1 {
+                headerIconButton(systemName: "shuffle", label: "Acak") {
+                    withAnimation(Theme.spring) {
+                        store.jumpToRandomSwipe()
+                    }
                 }
-                .accessibilityLabel("Filter swipe")
             }
 
-            // Bantu Pilih button
+            // Unified Filter & Tools outline button
             Button {
+                showFilterSheet = true
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundColor(store.hasActiveModifiers ? Theme.accent : Color(white: 0.9))
+                        .frame(width: 32, height: 32)
+                    if store.hasActiveModifiers {
+                        Circle()
+                            .fill(Theme.accent)
+                            .frame(width: 6, height: 6)
+                            .offset(x: -5, y: 6)
+                    }
+                }
+            }
+            .buttonStyle(PressableScaleStyle())
+            .accessibilityLabel("Filter dan alat")
+
+            headerIconButton(systemName: "lightbulb", label: "Bantu pilih") {
                 showSmartCleanup = true
-            } label: {
-                Image(systemName: "lightbulb.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(Theme.caution)
-                    .frame(width: 30, height: 30)
-                    .background(Theme.surfaceElevated)
-                    .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
-                    .clipShape(Circle())
             }
-            .accessibilityLabel("Bantu pilih")
 
-            // Stats button
-            Button {
+            headerIconButton(systemName: "chart.bar", label: "Statistik") {
                 showStats = true
-            } label: {
-                Image(systemName: "chart.bar.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(Theme.accent)
-                    .frame(width: 30, height: 30)
-                    .background(Theme.surfaceElevated)
-                    .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
-                    .clipShape(Circle())
             }
-            .accessibilityLabel("Statistik")
 
-            // Grid / Swipe animated segmented toggle
-            HStack(spacing: 2) {
+            // Minimal outline Grid / Swipe toggle
+            HStack(spacing: 0) {
                 ForEach(AppMode.allCases) { targetMode in
                     let active = (mode == targetMode)
                     Button {
@@ -312,34 +280,45 @@ struct ContentView: View {
                     } label: {
                         ZStack {
                             if active {
-                                Capsule()
-                                    .fill(Theme.accent)
-                                    .matchedGeometryEffect(id: "modeIndicator", in: modeToggleNS)
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(Theme.hairlineStrong, lineWidth: 1)
+                                    .background(Theme.surfaceElevated.clipShape(RoundedRectangle(cornerRadius: 7)))
+                                    .matchedGeometryEffect(id: "modeOutline", in: modeToggleNS)
                             }
-                            Image(systemName: targetMode == .grid ? "square.grid.3x3.fill" : "rectangle.stack.fill")
-                                .font(.system(size: 12.5, weight: .semibold))
+                            Image(systemName: targetMode == .grid ? "square.grid.3x3" : "rectangle.stack")
+                                .font(.system(size: 13.5, weight: active ? .semibold : .regular))
                                 .foregroundColor(active ? .white : Theme.textSecondary)
                         }
-                        .frame(width: 34, height: 28)
+                        .frame(width: 30, height: 28)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableScaleStyle(scale: 0.9))
                     .accessibilityLabel(targetMode.rawValue)
                 }
             }
-            .padding(3)
-            .background(Theme.surfaceElevated)
-            .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
-            .clipShape(Capsule())
+            .padding(2)
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.hairline, lineWidth: 1))
         }
         .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 5)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
     }
 
-    // Row 1: Category pills
-    private var filterRow: some View {
+    private func headerIconButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundColor(Color(white: 0.9))
+                .frame(width: 32, height: 32)
+        }
+        .buttonStyle(PressableScaleStyle())
+        .accessibilityLabel(label)
+    }
+
+    // MARK: - Single Slim Underline Category Bar
+
+    private var categoryTabBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 18) {
                 ForEach(MediaFilter.allCases) { filter in
                     let isActive = store.activeFilter == filter
                     Button {
@@ -347,197 +326,54 @@ struct ContentView: View {
                             store.setFilter(filter)
                         }
                     } label: {
-                        Text(filter.rawValue)
-                            .font(.system(size: 12, weight: .semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6.5)
-                            .background(isActive ? Theme.accent : Theme.surfaceElevated)
-                            .foregroundColor(isActive ? .white : Color(white: 0.85))
-                            .overlay(
-                                Capsule()
-                                    .stroke(isActive ? Color.clear : Theme.hairline, lineWidth: 1)
-                            )
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 4)
-        }
-    }
-
-    // Row 2: Compact scrollable control strip — all tools easy to reach
-    private var controlRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                // Album browser
-                Button {
-                    showAlbums = true
-                } label: {
-                    ControlChip(
-                        icon: "folder.fill",
-                        title: store.selectedAlbum?.title ?? "Album",
-                        isActive: store.selectedAlbum != nil
-                    )
-                }
-                .buttonStyle(.plain)
-
-                // Month picker
-                Menu {
-                    Button {
-                        store.setMonth(nil)
-                    } label: {
-                        HStack {
-                            Text("Semua Bulan")
-                            if store.selectedMonth == nil { Image(systemName: "checkmark") }
-                        }
-                    }
-                    Divider()
-                    ForEach(store.availableMonths) { bucket in
-                        Button {
-                            store.setMonth(bucket)
-                        } label: {
-                            HStack {
-                                Text("\(bucket.label) (\(bucket.count.formatted()))")
-                                if store.selectedMonth?.key == bucket.key { Image(systemName: "checkmark") }
+                        VStack(spacing: 6) {
+                            Text(filter.rawValue)
+                                .font(.system(size: 13, weight: isActive ? .semibold : .regular))
+                                .foregroundColor(isActive ? Theme.textPrimary : Theme.textSecondary)
+                            ZStack {
+                                Rectangle()
+                                    .fill(Color.clear)
+                                    .frame(height: 2)
+                                if isActive {
+                                    Capsule()
+                                        .fill(Theme.textPrimary)
+                                        .frame(height: 2)
+                                        .matchedGeometryEffect(id: "tabLine", in: tabUnderlineNS)
+                                }
                             }
                         }
-                    }
-                } label: {
-                    ControlChip(
-                        icon: "calendar",
-                        title: store.selectedMonth?.label ?? "Bulan",
-                        isActive: store.selectedMonth != nil
-                    )
-                }
-
-                // Sort picker
-                Menu {
-                    ForEach(SortOption.allCases) { option in
-                        Button {
-                            store.setSort(option)
-                        } label: {
-                            HStack {
-                                Label(option.rawValue, systemImage: option.systemImage)
-                                if store.sortOption == option { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                } label: {
-                    ControlChip(
-                        icon: "arrow.up.arrow.down",
-                        title: store.sortOption == .newest ? "Urut" : store.sortOption.rawValue,
-                        isActive: store.sortOption != .newest
-                    )
-                }
-
-                // Size threshold filter
-                Menu {
-                    ForEach(SizeFilter.allCases) { sf in
-                        Button {
-                            store.setSizeFilter(sf)
-                        } label: {
-                            HStack {
-                                Text(sf.rawValue)
-                                if store.sizeFilter == sf { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                } label: {
-                    ControlChip(
-                        icon: "externaldrive",
-                        title: store.sizeFilter == .any ? "Ukuran" : store.sizeFilter.rawValue,
-                        isActive: store.sizeFilter != .any,
-                        activeColor: Theme.caution
-                    )
-                }
-
-                // Hide reviewed ("Baru")
-                Button {
-                    store.setHideReviewed(!store.hideReviewed)
-                } label: {
-                    ControlChip(
-                        icon: store.hideReviewed ? "eye.slash.fill" : "eye",
-                        title: "Baru",
-                        isActive: store.hideReviewed,
-                        activeColor: Theme.keep
-                    )
-                }
-                .buttonStyle(.plain)
-
-                // Smart Scan menu
-                Menu {
-                    Button { showSimilar = true } label: {
-                        Label("Foto Mirip & Bandingkan", systemImage: "square.on.square.dashed")
-                    }
-                    Button { showBlur = true } label: {
-                        Label("Foto Blur / Goyang", systemImage: "camera.metering.none")
-                    }
-                    Button { showReceipts = true } label: {
-                        Label("Struk, QRIS & OTP (OCR)", systemImage: "doc.text.viewfinder")
-                    }
-                } label: {
-                    ControlChip(icon: "sparkles", title: "Scan", isActive: false)
-                }
-
-                // Select All / Reset
-                if store.itemCount > 0 {
-                    Button {
-                        if !store.selectedIds.isEmpty {
-                            store.clearSelection()
-                        } else {
-                            store.selectAllVisible()
-                        }
-                    } label: {
-                        ControlChip(
-                            icon: store.selectedIds.isEmpty ? "checkmark.circle" : "xmark.circle",
-                            title: store.selectedIds.isEmpty ? "Pilih" : "Reset",
-                            isActive: !store.selectedIds.isEmpty,
-                            activeColor: Theme.destructive
-                        )
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.top, 2)
-            .padding(.bottom, 6)
         }
     }
 
-    // Row 3: Quick removable active-modifier chips ("×")
+    // MARK: - Active Modifier Chips (only shown when filtered)
+
     private var activeModifiersRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 if let album = store.selectedAlbum {
-                    RemovableFilterChip(label: "Album: \(album.title)") {
-                        store.setAlbum(nil)
-                    }
+                    RemovableFilterChip(label: album.title) { store.setAlbum(nil) }
                 }
                 if let month = store.selectedMonth {
-                    RemovableFilterChip(label: month.label) {
-                        store.setMonth(nil)
-                    }
+                    RemovableFilterChip(label: month.label) { store.setMonth(nil) }
                 }
                 if store.sortOption != .newest {
-                    RemovableFilterChip(label: store.sortOption.rawValue) {
-                        store.setSort(.newest)
-                    }
+                    RemovableFilterChip(label: store.sortOption.rawValue) { store.setSort(.newest) }
                 }
                 if store.sizeFilter != .any {
-                    RemovableFilterChip(label: store.sizeFilter.rawValue, color: Theme.caution) {
-                        store.setSizeFilter(.any)
-                    }
+                    RemovableFilterChip(label: store.sizeFilter.rawValue, color: Theme.caution) { store.setSizeFilter(.any) }
                 }
                 if store.hideReviewed {
-                    RemovableFilterChip(label: "Hanya Baru", color: Theme.keep) {
-                        store.setHideReviewed(false)
-                    }
+                    RemovableFilterChip(label: "Baru", color: Theme.keep) { store.setHideReviewed(false) }
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.bottom, 6)
+            .padding(.vertical, 6)
         }
     }
 
@@ -553,8 +389,183 @@ struct ContentView: View {
                 .tint(Theme.accent)
         }
         .padding(.horizontal, 14)
-        .padding(.bottom, 5)
+        .padding(.vertical, 5)
     }
+
+    // MARK: - Unified Filter & Tools Sheet
+
+    private var filterSheet: some View {
+        NavigationStack {
+            List {
+                if mode == .swipe {
+                    Section("Kategori") {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(MediaFilter.allCases) { filter in
+                                    let active = store.activeFilter == filter
+                                    Button {
+                                        store.setFilter(filter)
+                                    } label: {
+                                        Text(filter.rawValue)
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 6)
+                                            .background(active ? Theme.textPrimary : Theme.surfaceElevated)
+                                            .foregroundColor(active ? .black : Theme.textPrimary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .listRowBackground(Theme.surface)
+                }
+
+                Section("Filter") {
+                    Button {
+                        showFilterSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showAlbums = true }
+                    } label: {
+                        HStack {
+                            Label("Album", systemImage: "folder")
+                                .foregroundColor(.white)
+                            Spacer()
+                            Text(store.selectedAlbum?.title ?? "Semua")
+                                .font(.caption)
+                                .foregroundColor(Theme.textSecondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundColor(Theme.textTertiary)
+                        }
+                    }
+
+                    Picker(selection: Binding(
+                        get: { store.selectedMonth?.key ?? "" },
+                        set: { key in
+                            store.setMonth(store.availableMonths.first { $0.key == key })
+                        }
+                    )) {
+                        Text("Semua Bulan").tag("")
+                        ForEach(store.availableMonths) { m in
+                            Text("\(m.label) (\(m.count.formatted()))").tag(m.key)
+                        }
+                    } label: {
+                        Label("Bulan", systemImage: "calendar")
+                    }
+
+                    Picker(selection: Binding(
+                        get: { store.sortOption },
+                        set: { store.setSort($0) }
+                    )) {
+                        ForEach(SortOption.allCases) { opt in
+                            Text(opt.rawValue).tag(opt)
+                        }
+                    } label: {
+                        Label("Urutkan", systemImage: "arrow.up.arrow.down")
+                    }
+
+                    Picker(selection: Binding(
+                        get: { store.sizeFilter },
+                        set: { store.setSizeFilter($0) }
+                    )) {
+                        ForEach(SizeFilter.allCases) { sf in
+                            Text(sf.rawValue).tag(sf)
+                        }
+                    } label: {
+                        Label("Ukuran File", systemImage: "externaldrive")
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { store.hideReviewed },
+                        set: { store.setHideReviewed($0) }
+                    )) {
+                        Label("Hanya Belum Direview", systemImage: "eye.slash")
+                    }
+                    .tint(Theme.keep)
+                }
+                .listRowBackground(Theme.surface)
+
+                Section("Scan Pintar (Offline)") {
+                    Button {
+                        showFilterSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showSimilar = true }
+                    } label: {
+                        Label("Foto Mirip & Bandingkan", systemImage: "square.on.square.dashed")
+                            .foregroundColor(.white)
+                    }
+                    Button {
+                        showFilterSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showBlur = true }
+                    } label: {
+                        Label("Foto Blur / Goyang", systemImage: "camera.metering.none")
+                            .foregroundColor(.white)
+                    }
+                    Button {
+                        showFilterSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showReceipts = true }
+                    } label: {
+                        Label("Struk, QRIS & OTP (OCR)", systemImage: "doc.text.viewfinder")
+                            .foregroundColor(.white)
+                    }
+                }
+                .listRowBackground(Theme.surface)
+
+                Section("Pilih Massal") {
+                    Button {
+                        store.selectTop(20)
+                        showFilterSheet = false
+                    } label: {
+                        Label("Pilih 20 Teratas", systemImage: "checkmark.circle")
+                            .foregroundColor(.white)
+                    }
+                    Button {
+                        store.selectTop(50)
+                        showFilterSheet = false
+                    } label: {
+                        Label("Pilih 50 Teratas", systemImage: "checkmark.circle")
+                            .foregroundColor(.white)
+                    }
+                    Button {
+                        store.selectAllVisible()
+                        showFilterSheet = false
+                    } label: {
+                        Label("Pilih Semua (\(store.itemCount.formatted()))", systemImage: "checkmark.circle.badge.plus")
+                            .foregroundColor(.white)
+                    }
+                    if !store.selectedIds.isEmpty {
+                        Button(role: .destructive) {
+                            store.clearSelection()
+                            showFilterSheet = false
+                        } label: {
+                            Label("Batal Semua Pilihan", systemImage: "xmark.circle")
+                        }
+                    }
+                }
+                .listRowBackground(Theme.surface)
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.canvas.ignoresSafeArea())
+            .navigationTitle("Filter & Alat")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Selesai") { showFilterSheet = false }
+                }
+                if store.hasActiveModifiers {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("Reset") { store.resetAllModifiers() }
+                            .foregroundColor(Theme.destructive)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Media Grid
 
     private var mediaGrid: some View {
         ScrollView {
@@ -594,8 +605,6 @@ struct ContentView: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: 10, coordinateSpace: .named("gridSpace"))
                 .onChanged { value in
-                    // Automatically enable sweep-select when items are already selected
-                    // and the user drags horizontally across cells (keeps vertical scroll smooth).
                     guard !store.selectedIds.isEmpty else { return }
                     if !isDragSelecting {
                         let dx = abs(value.translation.width)
@@ -706,6 +715,7 @@ struct ContentView: View {
             }
             .background(Theme.destructive)
             .clipShape(Capsule())
+            .buttonStyle(PressableScaleStyle())
             .disabled(store.isDeleting)
         }
         .padding(.horizontal, 16)
@@ -723,7 +733,7 @@ struct ContentView: View {
         VStack(spacing: 14) {
             Spacer()
             Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 46))
+                .font(.system(size: 46, weight: .ultraLight))
                 .foregroundColor(Theme.textTertiary)
             Text("Butuh Izin Akses Photos")
                 .font(.headline)
@@ -747,7 +757,7 @@ struct ContentView: View {
         VStack(spacing: 10) {
             Spacer()
             Image(systemName: "checkmark.seal")
-                .font(.system(size: 42))
+                .font(.system(size: 42, weight: .ultraLight))
                 .foregroundColor(Theme.keep)
             Text(store.hideReviewed ? "Semua item sudah direview!" : "Tidak ada item di filter ini")
                 .font(.headline)
