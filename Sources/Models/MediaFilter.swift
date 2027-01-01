@@ -5,7 +5,46 @@ enum MediaFilter: String, CaseIterable, Identifiable {
     case all = "Semua"
     case photos = "Foto"
     case videos = "Video"
+    case screenshots = "Screenshot"
     case screenRecordings = "Rec"
+
+    var id: String { rawValue }
+}
+
+enum SortOption: String, CaseIterable, Identifiable {
+    case newest = "Terbaru"
+    case oldest = "Terlama"
+    case largestSize = "Ukuran Terbesar"
+    case smallestSize = "Ukuran Terkecil"
+    case nameAsc = "Nama A–Z"
+    case nameDesc = "Nama Z–A"
+
+    var id: String { rawValue }
+
+    var requiresMetadataIndex: Bool {
+        switch self {
+        case .newest, .oldest:
+            return false
+        case .largestSize, .smallestSize, .nameAsc, .nameDesc:
+            return true
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .newest: return "arrow.down.circle"
+        case .oldest: return "arrow.up.circle"
+        case .largestSize: return "externaldrive.badge.plus"
+        case .smallestSize: return "externaldrive.badge.minus"
+        case .nameAsc: return "textformat.abc"
+        case .nameDesc: return "textformat.abc.dottedunderline"
+        }
+    }
+}
+
+enum AppMode: String, CaseIterable, Identifiable {
+    case grid = "Grid"
+    case swipe = "Swipe"
 
     var id: String { rawValue }
 }
@@ -46,13 +85,19 @@ enum MediaFormatters {
         return dateFormatter.string(from: value)
     }
 
-    static func fileSize(for asset: PHAsset) -> Int64 {
+    static func metadata(for asset: PHAsset) -> (name: String, size: Int64) {
         let resources = PHAssetResource.assetResources(for: asset)
-        return resources.reduce(Int64(0)) { partial, resource in
-            let size = (resource.value(forKey: "fileSize") as? Int64)
+        let name = resources.first?.originalFilename ?? ""
+        let size = resources.reduce(Int64(0)) { partial, resource in
+            let value = (resource.value(forKey: "fileSize") as? Int64)
                 ?? (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value
                 ?? 0
-            return partial + size
+            return partial + value
         }
+        return (name, size)
+    }
+
+    static func fileSize(for asset: PHAsset) -> Int64 {
+        metadata(for: asset).size
     }
 }

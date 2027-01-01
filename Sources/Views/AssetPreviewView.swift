@@ -12,6 +12,7 @@ struct AssetPreviewView: View {
     @State private var image: UIImage?
     @State private var player: AVPlayer?
     @State private var fileSizeBytes: Int64 = 0
+    @State private var fileName: String = ""
     @State private var isLoading = true
 
     private var isVideo: Bool { asset.mediaType == .video }
@@ -47,6 +48,14 @@ struct AssetPreviewView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 12)
+
+                if !fileName.isEmpty {
+                    Text(fileName)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                }
 
                 // Metadata grid
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
@@ -102,7 +111,14 @@ struct AssetPreviewView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Tutup") { dismiss() }
+                    Button {
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left")
+                            Text("Kembali")
+                        }
+                    }
                 }
             }
         }
@@ -131,11 +147,9 @@ struct AssetPreviewView: View {
     }
 
     private func loadMedia() {
-        Task.detached(priority: .utility) {
-            let bytes = MediaFormatters.fileSize(for: asset)
-            await MainActor.run {
-                self.fileSizeBytes = bytes
-            }
+        store.loadMetadata(for: asset) { meta in
+            self.fileSizeBytes = meta.size
+            self.fileName = meta.name
         }
 
         if isVideo {

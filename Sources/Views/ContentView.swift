@@ -4,6 +4,7 @@ import UIKit
 
 struct ContentView: View {
     @EnvironmentObject private var store: PhotoStore
+    @State private var mode: AppMode = .grid
     @State private var previewItem: PreviewItem?
     @State private var showDeleteConfirm = false
 
@@ -19,12 +20,20 @@ struct ContentView: View {
 
             VStack(spacing: 0) {
                 header
-                filterBar
+                filterAndSortBar
+
+                if store.isIndexing {
+                    indexingBanner
+                }
 
                 if !store.isAuthorized {
                     permissionView
                 } else if store.itemCount == 0 {
                     emptyView
+                } else if mode == .swipe {
+                    SwipeView { asset in
+                        previewItem = PreviewItem(asset: asset)
+                    }
                 } else {
                     mediaGrid
                 }
@@ -63,21 +72,64 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .center, spacing: 10) {
+            if mode == .swipe {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        mode = .grid
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "chevron.left")
+                            .font(.subheadline.weight(.bold))
+                        Text("Grid")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundColor(.blue)
+                }
+                .padding(.trailing, 2)
+            }
+
             VStack(alignment: .leading, spacing: 2) {
                 Text("PhoneSwipe")
-                    .font(.title2.bold())
+                    .font(.title3.bold())
                     .foregroundColor(.white)
-                Text("\(store.itemCount.formatted()) item · Foto & Video")
-                    .font(.caption)
+                Text("\(store.itemCount.formatted()) item · \(store.activeFilter.rawValue)")
+                    .font(.caption2)
                     .foregroundColor(.secondary)
             }
+
             Spacer()
+
+            // Grid / Swipe segmented toggle
+            HStack(spacing: 2) {
+                ForEach(AppMode.allCases) { targetMode in
+                    let active = (mode == targetMode)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            mode = targetMode
+                        }
+                    } label: {
+                        Image(systemName: targetMode == .grid ? "square.grid.3x3.fill" : "rectangle.stack.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(active ? .white : Color(white: 0.7))
+                            .frame(width: 34, height: 28)
+                            .background(active ? Color.blue : Color.clear)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(targetMode.rawValue)
+                }
+            }
+            .padding(3)
+            .background(Color(white: 0.14))
+            .clipShape(Capsule())
+
             if !store.selectedIds.isEmpty {
                 Button("Reset") {
                     store.clearSelection()
                 }
-                .font(.subheadline.weight(.semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundColor(.blue)
             } else {
                 Button {
@@ -87,6 +139,7 @@ struct ContentView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.blue)
                 }
+                .accessibilityLabel("Muat ulang")
             }
         }
         .padding(.horizontal, 14)
@@ -94,28 +147,79 @@ struct ContentView: View {
         .padding(.bottom, 6)
     }
 
-    private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(MediaFilter.allCases) { filter in
-                    let isActive = store.activeFilter == filter
-                    Button {
-                        store.setFilter(filter)
-                    } label: {
-                        Text(filter.rawValue)
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(isActive ? Color.blue : Color(white: 0.14))
-                            .foregroundColor(isActive ? .white : Color(white: 0.85))
-                            .clipShape(Capsule())
+    private var filterAndSortBar: some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(MediaFilter.allCases) { filter in
+                        let isActive = store.activeFilter == filter
+                        Button {
+                            store.setFilter(filter)
+                        } label: {
+                            Text(filter.rawValue)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(isActive ? Color.blue : Color(white: 0.14))
+                                .foregroundColor(isActive ? .white : Color(white: 0.85))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+
+            Menu {
+                ForEach(SortOption.allCases) { option in
+                    Button {
+                        store.setSort(option)
+                    } label: {
+                        HStack {
+                            Label(option.rawValue, systemImage: option.systemImage)
+                            if store.sortOption == option {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.caption2.weight(.bold))
+                    Text("Urut")
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(white: 0.16))
+                .foregroundColor(.white)
+                .overlay(
+                    Capsule()
+                        .stroke(store.sortOption == .newest ? Color.clear : Color.blue.opacity(0.8), lineWidth: 1)
+                )
+                .clipShape(Capsule())
+            }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+    }
+
+    private var indexingBanner: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                ProgressView()
+                    .scaleEffect(0.75)
+                    .tint(.blue)
+                Text("Mengurutkan \(store.sortOption.rawValue)… \(store.indexedCount.formatted()) / \(store.indexingTotal.formatted())")
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            ProgressView(value: store.indexingProgress)
+                .tint(.blue)
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
     }
 
     private var mediaGrid: some View {
@@ -133,7 +237,7 @@ struct ContentView: View {
                                 previewItem = PreviewItem(asset: asset)
                             }
                         )
-                        .id(asset.localIdentifier)
+                        .id("\(store.sortOption.rawValue)-\(asset.localIdentifier)")
                     }
                 }
             }
