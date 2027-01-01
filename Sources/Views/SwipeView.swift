@@ -14,6 +14,8 @@ struct SwipeView: View {
     @State private var player: AVPlayer?
     @State private var isMuted: Bool = true
     @State private var loopObserver: NSObjectProtocol?
+    @State private var cardZoomScale: CGFloat = 1.0
+    @State private var resetZoomToken: Int = 0
 
     private let swipeThreshold: CGFloat = 95
 
@@ -79,11 +81,13 @@ struct SwipeView: View {
                         .offset(x: dragOffset.width, y: dragOffset.height * 0.18)
                         .rotationEffect(.degrees(Double(dragOffset.width / 22)))
                         .gesture(
-                            DragGesture()
+                            DragGesture(minimumDistance: 12)
                                 .onChanged { value in
+                                    guard cardZoomScale <= 1.03 else { return }
                                     dragOffset = value.translation
                                 }
                                 .onEnded { value in
+                                    guard cardZoomScale <= 1.03 else { return }
                                     if value.translation.width < -swipeThreshold {
                                         completeSwipe(markForDelete: true)
                                     } else if value.translation.width > swipeThreshold {
@@ -210,15 +214,52 @@ struct SwipeView: View {
                     .disabled(true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .onTapGesture {
+                        stopVideo()
+                        onPreview(asset)
+                    }
             } else if let cardImage, loadedAssetId == asset.localIdentifier {
-                Image(uiImage: cardImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                ZoomableImageView(
+                    image: cardImage,
+                    maxZoomScale: 5.0,
+                    resetToken: resetZoomToken,
+                    onSingleTap: {
+                        if cardZoomScale <= 1.03 {
+                            stopVideo()
+                            onPreview(asset)
+                        }
+                    },
+                    onZoomChange: { scale in
+                        cardZoomScale = scale
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 20))
             } else {
                 ProgressView()
                     .tint(.white)
+            }
+
+            // Zoom badge & quick reset when zoomed directly in Swipe card
+            if !isVideo && cardZoomScale > 1.05 {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            resetZoomToken += 1
+                        } label: {
+                            Text(String(format: "%.1f× · Reset", cardZoomScale))
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.black.opacity(0.72))
+                                .clipShape(Capsule())
+                        }
+                        .padding(12)
+                    }
+                    Spacer()
+                }
             }
 
             // Mute/Unmute toggle for autoplaying video
@@ -323,10 +364,6 @@ struct SwipeView: View {
                     lineWidth: (deleteOpacity > 0.1 || keepOpacity > 0.1) ? 2.5 : 1
                 )
         )
-        .onTapGesture {
-            stopVideo()
-            onPreview(asset)
-        }
     }
 
     private func badge(_ text: String, color: Color) -> some View {
@@ -365,6 +402,8 @@ struct SwipeView: View {
 
     private func loadCurrentAsset() {
         stopVideo()
+        cardZoomScale = 1.0
+        resetZoomToken += 1
         guard let asset = currentAsset else {
             cardImage = nil
             cardMeta = nil

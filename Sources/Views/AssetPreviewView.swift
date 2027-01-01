@@ -14,12 +14,8 @@ struct AssetPreviewView: View {
     @State private var fileSizeBytes: Int64 = 0
     @State private var fileName: String = ""
     @State private var isLoading = true
-
-    // Zoom & pan state for photos
     @State private var zoomScale: CGFloat = 1.0
-    @State private var baseZoomScale: CGFloat = 1.0
-    @State private var panOffset: CGSize = .zero
-    @State private var basePanOffset: CGSize = .zero
+    @State private var resetZoomToken: Int = 0
 
     private var isVideo: Bool { asset.mediaType == .video }
     private var isScreenRecording: Bool {
@@ -43,63 +39,15 @@ struct AssetPreviewView: View {
                                 .tint(.white)
                         }
                     } else if let image {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .scaleEffect(zoomScale)
-                            .offset(panOffset)
-                            .gesture(
-                                MagnificationGesture()
-                                    .onChanged { value in
-                                        let next = baseZoomScale * value
-                                        zoomScale = min(5.0, max(1.0, next))
-                                        if zoomScale <= 1.01 {
-                                            panOffset = .zero
-                                            basePanOffset = .zero
-                                        }
-                                    }
-                                    .onEnded { _ in
-                                        baseZoomScale = zoomScale
-                                        if zoomScale <= 1.02 {
-                                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                                zoomScale = 1.0
-                                                baseZoomScale = 1.0
-                                                panOffset = .zero
-                                                basePanOffset = .zero
-                                            }
-                                        }
-                                    }
-                            )
-                            .simultaneousGesture(
-                                DragGesture()
-                                    .onChanged { value in
-                                        guard zoomScale > 1.02 else { return }
-                                        panOffset = CGSize(
-                                            width: basePanOffset.width + value.translation.width,
-                                            height: basePanOffset.height + value.translation.height
-                                        )
-                                    }
-                                    .onEnded { _ in
-                                        guard zoomScale > 1.02 else { return }
-                                        basePanOffset = panOffset
-                                    }
-                            )
-                            .onTapGesture(count: 2) {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                                    if zoomScale > 1.2 {
-                                        zoomScale = 1.0
-                                        baseZoomScale = 1.0
-                                        panOffset = .zero
-                                        basePanOffset = .zero
-                                    } else {
-                                        zoomScale = 2.5
-                                        baseZoomScale = 2.5
-                                    }
-                                }
+                        ZoomableImageView(
+                            image: image,
+                            maxZoomScale: 5.0,
+                            resetToken: resetZoomToken,
+                            onZoomChange: { scale in
+                                zoomScale = scale
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
                     } else if isLoading {
                         ProgressView()
                             .tint(.white)
@@ -201,12 +149,7 @@ struct AssetPreviewView: View {
                 if !isVideo && zoomScale > 1.05 {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button("Reset") {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                zoomScale = 1.0
-                                baseZoomScale = 1.0
-                                panOffset = .zero
-                                basePanOffset = .zero
-                            }
+                            resetZoomToken += 1
                         }
                     }
                 }
