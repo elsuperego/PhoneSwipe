@@ -27,6 +27,7 @@ struct ContentView: View {
     @State private var isDragSelecting = false
 
     @State private var previewItem: PreviewItem?
+    @State private var reopenBasketAfterPreview = false
     @State private var showDeleteConfirm = false
     @State private var showTrashBasket = false
     @State private var showStats = false
@@ -113,15 +114,30 @@ struct ContentView: View {
         .onAppear {
             store.checkAndRequestAccess()
         }
-        .sheet(item: $previewItem) { item in
-            AssetPreviewView(asset: item.asset)
+        .onChange(of: store.activeFilter) { _ in visibleCellFrames.removeAll() }
+        .onChange(of: store.sortOption) { _ in visibleCellFrames.removeAll() }
+        .onChange(of: store.sizeFilter) { _ in visibleCellFrames.removeAll() }
+        .onChange(of: store.selectedMonth?.key) { _ in visibleCellFrames.removeAll() }
+        .onChange(of: store.selectedAlbum?.id) { _ in visibleCellFrames.removeAll() }
+        .onChange(of: store.hideReviewed) { _ in visibleCellFrames.removeAll() }
+        .onChange(of: gridColumns) { _ in visibleCellFrames.removeAll() }
+        .sheet(item: $previewItem, onDismiss: {
+            if reopenBasketAfterPreview {
+                reopenBasketAfterPreview = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    showTrashBasket = true
+                }
+            }
+        }) { item in
+            AssetPreviewView(asset: item.asset, allowNavigation: item.allowNavigation)
                 .environmentObject(store)
         }
         .sheet(isPresented: $showTrashBasket) {
             TrashBasketView { asset in
+                reopenBasketAfterPreview = true
                 showTrashBasket = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    previewItem = PreviewItem(asset: asset)
+                    previewItem = PreviewItem(asset: asset, allowNavigation: false)
                 }
             }
             .environmentObject(store)
@@ -142,7 +158,7 @@ struct ContentView: View {
             SimilarView { asset in
                 showSimilar = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    previewItem = PreviewItem(asset: asset)
+                    previewItem = PreviewItem(asset: asset, allowNavigation: false)
                 }
             }
             .environmentObject(store)
@@ -151,7 +167,7 @@ struct ContentView: View {
             BlurView { asset in
                 showBlur = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    previewItem = PreviewItem(asset: asset)
+                    previewItem = PreviewItem(asset: asset, allowNavigation: false)
                 }
             }
             .environmentObject(store)
@@ -160,7 +176,7 @@ struct ContentView: View {
             ReceiptScanView { asset in
                 showReceipts = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    previewItem = PreviewItem(asset: asset)
+                    previewItem = PreviewItem(asset: asset, allowNavigation: false)
                 }
             }
             .environmentObject(store)
@@ -775,5 +791,6 @@ struct ContentView: View {
 
 private struct PreviewItem: Identifiable {
     let asset: PHAsset
+    var allowNavigation: Bool = true
     var id: String { asset.localIdentifier }
 }

@@ -16,11 +16,11 @@ struct TrashBasketView: View {
                 if items.isEmpty {
                     Spacer()
                     Image(systemName: "trash.slash")
-                        .font(.system(size: 46))
-                        .foregroundColor(.secondary)
+                        .font(.system(size: 46, weight: .ultraLight))
+                        .foregroundColor(Theme.textTertiary)
                     Text("Keranjang hapus kosong")
                         .font(.headline)
-                        .foregroundColor(.white)
+                        .foregroundColor(Theme.textPrimary)
                         .padding(.top, 8)
                     Spacer()
                 } else {
@@ -32,7 +32,7 @@ struct TrashBasketView: View {
                                 store.markSelected(asset, selected: false)
                                 items.removeAll { $0.localIdentifier == asset.localIdentifier }
                             })
-                            .listRowBackground(Color(white: 0.08))
+                            .listRowBackground(Theme.surface)
                         }
                     }
                     .listStyle(.plain)
@@ -42,11 +42,11 @@ struct TrashBasketView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(store.selectedIds.count) item · ~\(MediaFormatters.bytes(store.selectedTotalBytes))")
-                                    .font(.subheadline.bold())
-                                    .foregroundColor(.white)
+                                    .font(.subheadline.bold().monospacedDigit())
+                                    .foregroundColor(Theme.textPrimary)
                                 Text("Masuk Recently Deleted (pulih 30 hari)")
                                     .font(.caption2)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(Theme.textSecondary)
                             }
                             Spacer()
                             Button {
@@ -57,18 +57,20 @@ struct TrashBasketView: View {
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 10)
-                                    .background(Color.red)
+                                    .background(Theme.destructive)
                                     .clipShape(Capsule())
                             }
+                            .buttonStyle(PressableScaleStyle())
                             .disabled(store.isDeleting)
                         }
                     }
                     .padding(16)
-                    .background(Color(white: 0.1))
+                    .background(Theme.surface)
+                    .overlay(Rectangle().frame(height: 0.5).foregroundColor(Theme.hairlineStrong), alignment: .top)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.ignoresSafeArea())
+            .background(Theme.canvas.ignoresSafeArea())
             .navigationTitle("Keranjang Hapus (\(items.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -81,7 +83,7 @@ struct TrashBasketView: View {
                             store.clearSelection()
                             items.removeAll()
                         }
-                        .foregroundColor(.red)
+                        .foregroundColor(Theme.destructive)
                     }
                 }
             }
@@ -146,7 +148,7 @@ private struct TrashRow: View {
                     if let meta, meta.size > 0 {
                         Text(MediaFormatters.bytes(meta.size))
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(.red)
+                            .foregroundColor(Theme.destructive)
                     }
                     Text(MediaFormatters.date(asset.creationDate))
                         .font(.caption)

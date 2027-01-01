@@ -53,6 +53,10 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     private let progressStore = ProgressStore()
     private var observerRegistered = false
 
+    // Persistent swipe positions per filter/sort/month/album key
+    private var swipePositions: [String: Int] = [:]
+    private var metadataDirtyCount: Int = 0
+
     // History for Back / Undo in Swipe mode
     private var swipeHistory: [(index: Int, assetId: String, wasSelected: Bool, wasReviewed: Bool)] = []
 
@@ -64,6 +68,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         totalItemsDeleted = saved.totalItemsDeleted
         dailyGoal = saved.dailyGoal ?? 100
         protectFavorites = saved.protectFavorites ?? true
+        swipePositions = saved.swipePositions ?? [:]
 
         let today = MediaFormatters.dayKey(Date())
         if saved.lastActiveDay == today {
@@ -74,6 +79,48 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             deletedToday = 0
         }
         lastActiveDay = today
+
+        // Load persisted metadata cache asynchronously so startup stays instant
+        let ps = progressStore
+        Task.detached(priority: .utility) { [weak self] in
+            let loaded = ps.loadMetadataCache()
+            guard !loaded.isEmpty else { return }
+            await MainActor.run {
+                guard let self else { return }
+                for (k, v) in loaded where self.metadataCache[k] == nil {
+                    self.metadataCache[k] = v
+                }
+            }
+        }
+    }
+
+    private var currentSwipeKey: String {
+        let album = selectedAlbum?.id ?? "all"
+        let month = selectedMonth?.key ?? "all"
+        return "\(activeFilter.rawValue)|\(sortOption.rawValue)|\(sizeFilter.rawValue)|\(album)|\(month)|\(hideReviewed)"
+    }
+
+    private func saveCurrentSwipePosition() {
+        swipePositions[currentSwipeKey] = swipeIndex
+    }
+
+    private func restoreSwipePosition() {
+        let saved = swipePositions[currentSwipeKey] ?? 0
+        swipeIndex = min(max(0, saved), max(0, itemCount - 1))
+    }
+
+    private func markMetadataUpdated(count: Int = 1) {
+        metadataDirtyCount += count
+        if metadataDirtyCount >= 50 {
+            metadataDirtyCount = 0
+            progressStore.saveMetadataCache(metadataCache)
+        }
+    }
+
+    private func flushMetadataCache() {
+        guard metadataDirtyCount > 0 else { return }
+        metadataDirtyCount = 0
+        progressStore.saveMetadataCache(metadataCache)
     }
 
     deinit {
@@ -184,40 +231,40 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
 
     func setFilter(_ filter: MediaFilter) {
         guard activeFilter != filter else { return }
+        saveCurrentSwipePosition()
         activeFilter = filter
-        swipeIndex = 0
         swipeHistory.removeAll()
         reload()
     }
 
     func setMonth(_ month: MonthBucket?) {
         guard selectedMonth?.key != month?.key else { return }
+        saveCurrentSwipePosition()
         selectedMonth = month
-        swipeIndex = 0
         swipeHistory.removeAll()
         reload()
     }
 
     func setAlbum(_ album: AlbumBucket?) {
         guard selectedAlbum?.id != album?.id else { return }
+        saveCurrentSwipePosition()
         selectedAlbum = album
-        swipeIndex = 0
         swipeHistory.removeAll()
         reload()
     }
 
     func setSort(_ option: SortOption) {
         guard sortOption != option else { return }
+        saveCurrentSwipePosition()
         sortOption = option
-        swipeIndex = 0
         swipeHistory.removeAll()
         reload()
     }
 
     func setSizeFilter(_ filter: SizeFilter) {
         guard sizeFilter != filter else { return }
+        saveCurrentSwipePosition()
         sizeFilter = filter
-        swipeIndex = 0
         swipeHistory.removeAll()
         if requiresMetadataPass {
             applyMetadataSortAndFilter()
@@ -228,8 +275,8 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
 
     func setHideReviewed(_ hide: Bool) {
         guard hideReviewed != hide else { return }
+        saveCurrentSwipePosition()
         hideReviewed = hide
-        swipeIndex = 0
         swipeHistory.removeAll()
         if requiresMetadataPass {
             applyMetadataSortAndFilter()
@@ -523,9 +570,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             displayIndices = filtered
             itemCount = filtered.count
         }
-        if swipeIndex >= itemCount {
-            swipeIndex = max(0, itemCount - 1)
-        }
+        restoreSwipePosition()
     }
 
     private func applyMetadataSortAndFilter() {
@@ -621,12 +666,14 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 for (k, v) in fetchedCopy {
                     self.metadataCache[k] = v
                 }
+                if !fetchedCopy.isEmpty {
+                    self.metadataDirtyCount += fetchedCopy.count
+                    self.flushMetadataCache()
+                }
                 self.displayIndices = ordered
                 self.itemCount = ordered.count
                 self.isIndexing = false
-                if self.swipeIndex >= self.itemCount {
-                    self.swipeIndex = max(0, self.itemCount - 1)
-                }
+                self.restoreSwipePosition()
                 self.imageManager.stopCachingImagesForAllAssets()
             }
         }
@@ -678,7 +725,9 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             let raw = MediaFormatters.metadata(for: asset)
             let meta = AssetMeta(name: raw.name, size: raw.size)
             await MainActor.run {
-                self?.metadataCache[id] = meta
+                guard let self else { return }
+                self.metadataCache[id] = meta
+                self.markMetadataUpdated()
                 completion(meta)
             }
         }
@@ -723,16 +772,49 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     func selectTop(_ limit: Int) {
         let count = min(itemCount, max(0, limit))
         guard count > 0 else { return }
+        var addedIds: [String] = []
         for i in 0..<count {
             if let asset = asset(at: i) {
                 if protectFavorites && asset.isFavorite { continue }
                 let id = asset.localIdentifier
-                if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
-                    selectedTotalBytes += cached.size
+                if selectedIds.insert(id).inserted {
+                    addedIds.append(id)
+                    if let cached = metadataCache[id] {
+                        selectedTotalBytes += cached.size
+                    }
                 }
             }
         }
+        recomputeMissingSelectedSizes(for: addedIds)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    private func recomputeMissingSelectedSizes(for ids: [String]) {
+        let missing = ids.filter { metadataCache[$0] == nil }
+        guard !missing.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: missing, options: nil)
+            var computed: [String: AssetMeta] = [:]
+            computed.reserveCapacity(fetched.count)
+            fetched.enumerateObjects { asset, _, _ in
+                let raw = MediaFormatters.metadata(for: asset)
+                computed[asset.localIdentifier] = AssetMeta(name: raw.name, size: raw.size)
+            }
+            let resultCopy = computed
+            await MainActor.run {
+                guard let self else { return }
+                var addedBytes: Int64 = 0
+                for (id, meta) in resultCopy {
+                    self.metadataCache[id] = meta
+                    if self.selectedIds.contains(id) {
+                        addedBytes += meta.size
+                    }
+                }
+                self.selectedTotalBytes += addedBytes
+                self.metadataDirtyCount += resultCopy.count
+                self.flushMetadataCache()
+            }
+        }
     }
 
     func jumpToRandomSwipe() {
@@ -754,22 +836,34 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                     safeIds.append(asset.localIdentifier)
                 }
             }
+            var addedIds: [String] = []
             for id in safeIds {
-                if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
-                    selectedTotalBytes += cached.size
+                if selectedIds.insert(id).inserted {
+                    addedIds.append(id)
+                    if let cached = metadataCache[id] {
+                        selectedTotalBytes += cached.size
+                    }
                 }
             }
+            recomputeMissingSelectedSizes(for: addedIds)
         } else {
+            var addedIds: [String] = []
             for id in ids {
                 if selected {
-                    if selectedIds.insert(id).inserted, let cached = metadataCache[id] {
-                        selectedTotalBytes += cached.size
+                    if selectedIds.insert(id).inserted {
+                        addedIds.append(id)
+                        if let cached = metadataCache[id] {
+                            selectedTotalBytes += cached.size
+                        }
                     }
                 } else {
                     if selectedIds.remove(id) != nil, let cached = metadataCache[id] {
                         selectedTotalBytes = max(0, selectedTotalBytes - cached.size)
                     }
                 }
+            }
+            if !addedIds.isEmpty {
+                recomputeMissingSelectedSizes(for: addedIds)
             }
         }
     }
@@ -796,6 +890,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     }
 
     private func persistProgress() {
+        saveCurrentSwipePosition()
         let snapshot = PersistedProgress(
             reviewedIds: Array(reviewedIds),
             totalBytesFreed: totalBytesFreed,
@@ -804,7 +899,8 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             lastActiveDay: lastActiveDay,
             reviewedToday: reviewedToday,
             deletedToday: deletedToday,
-            protectFavorites: protectFavorites
+            protectFavorites: protectFavorites,
+            swipePositions: swipePositions
         )
         progressStore.save(snapshot)
     }

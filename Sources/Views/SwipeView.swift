@@ -134,18 +134,18 @@ struct SwipeView: View {
                         ZStack {
                             if nextAsset != nil {
                                 let dragProgress = min(1.0, abs(dragOffset.width) / (swipeThreshold * 1.15))
-                                let blurRadius: CGFloat = 18.0 * (1.0 - dragProgress)
+                                let blurRadius: CGFloat = 10.0 * (1.0 - dragProgress)
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 20)
                                         .fill(Theme.surface)
                                     if let nextCardImage {
                                         Image(uiImage: nextCardImage)
                                             .resizable()
-                                            .scaledToFill()
+                                            .scaledToFit()
                                             .frame(width: cardW, height: cardH)
                                             .clipped()
                                             .blur(radius: blurRadius)
-                                            .opacity(0.65 + (0.35 * Double(dragProgress)))
+                                            .opacity(0.68 + (0.32 * Double(dragProgress)))
                                     }
                                 }
                                 .frame(width: cardW, height: cardH)
@@ -577,12 +577,12 @@ struct SwipeView: View {
                 let nextOpts = PHImageRequestOptions()
                 nextOpts.deliveryMode = .opportunistic
                 nextOpts.resizeMode = .fast
-                nextOpts.isNetworkAccessAllowed = false
-                let previewSide = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * 0.5 * UIScreen.main.scale
+                nextOpts.isNetworkAccessAllowed = true
+                let previewSide = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * 0.9 * UIScreen.main.scale
                 PHImageManager.default().requestImage(
                     for: upcoming,
                     targetSize: CGSize(width: previewSide, height: previewSide),
-                    contentMode: .aspectFill,
+                    contentMode: .aspectFit,
                     options: nextOpts
                 ) { image, _ in
                     DispatchQueue.main.async {

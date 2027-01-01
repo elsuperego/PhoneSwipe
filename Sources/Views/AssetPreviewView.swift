@@ -8,6 +8,7 @@ struct AssetPreviewView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State var currentAsset: PHAsset
+    var allowNavigation: Bool = true
 
     @State private var image: UIImage?
     @State private var player: AVPlayer?
@@ -20,8 +21,9 @@ struct AssetPreviewView: View {
     @State private var resetZoomToken: Int = 0
     @State private var currentIndex: Int?
 
-    init(asset: PHAsset) {
+    init(asset: PHAsset, allowNavigation: Bool = true) {
         _currentAsset = State(initialValue: asset)
+        self.allowNavigation = allowNavigation
     }
 
     private var isVideo: Bool { currentAsset.mediaType == .video }
@@ -103,7 +105,7 @@ struct AssetPreviewView: View {
                     }
 
                     // Subtle side nav chevrons for fast browsing without closing Preview
-                    if currentIndex != nil && zoomScale <= 1.05 {
+                    if allowNavigation && currentIndex != nil && zoomScale <= 1.05 {
                         HStack {
                             if canGoPrev {
                                 Button { navigate(delta: -1) } label: {
@@ -167,13 +169,13 @@ struct AssetPreviewView: View {
                     Button {
                         store.markSelected(currentAsset, selected: false)
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        if canGoNext {
+                        if allowNavigation && canGoNext {
                             navigate(delta: 1)
                         } else {
                             dismiss()
                         }
                     } label: {
-                        Text(canGoNext ? "Simpan ›" : "Simpan")
+                        Text(allowNavigation && canGoNext ? "Simpan ›" : "Simpan")
                             .font(.subheadline.bold())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
@@ -189,13 +191,13 @@ struct AssetPreviewView: View {
                     Button {
                         store.markSelected(currentAsset, selected: true)
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        if canGoNext {
+                        if allowNavigation && canGoNext {
                             navigate(delta: 1)
                         } else {
                             dismiss()
                         }
                     } label: {
-                        Text(canGoNext ? "Hapus ›" : "Tandai Hapus")
+                        Text(allowNavigation && canGoNext ? "Hapus ›" : "Tandai Hapus")
                             .font(.subheadline.bold())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
@@ -243,14 +245,16 @@ struct AssetPreviewView: View {
             }
         }
         .onAppear {
-            currentIndex = store.position(of: currentAsset.localIdentifier)
+            if allowNavigation {
+                currentIndex = store.position(of: currentAsset.localIdentifier)
+            }
             loadMedia()
         }
         .onDisappear(perform: stopVideo)
     }
 
     private var navigationTitleText: String {
-        if let idx = currentIndex {
+        if allowNavigation, let idx = currentIndex {
             return "\(idx + 1) / \(store.itemCount.formatted())"
         }
         return isScreenRecording ? "Screen Recording" : (isVideo ? "Preview Video" : "Preview Foto")
