@@ -8,15 +8,21 @@ struct AssetMeta {
 }
 
 @MainActor
-final class PhotoStore: ObservableObject {
+final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published var authorizationStatus: PHAuthorizationStatus = .notDetermined
     @Published var activeFilter: MediaFilter = .all
     @Published var sortOption: SortOption = .newest
+    @Published var hideReviewed: Bool = false
     @Published var itemCount: Int = 0
     @Published var selectedIds: Set<String> = []
     @Published var selectedTotalBytes: Int64 = 0
     @Published var isDeleting: Bool = false
     @Published var errorMessage: String?
+
+    // Persistent progress & stats
+    @Published var reviewedIds: Set<String> = []
+    @Published var totalBytesFreed: Int64 = 0
+    @Published var totalItemsDeleted: Int = 0
 
     // Indexing state for metadata-based sorts (size / filename)
     @Published var isIndexing: Bool = false
@@ -28,12 +34,26 @@ final class PhotoStore: ObservableObject {
 
     let imageManager = PHCachingImageManager()
     private(set) var fetchResult: PHFetchResult<PHAsset> = PHFetchResult()
-    private var sortedIndices: [Int]?
+    private var displayIndices: [Int]?
     private var metadataCache: [String: AssetMeta] = [:]
     private var indexTask: Task<Void, Never>?
+    private let progressStore = ProgressStore()
+    private var observerRegistered = false
 
-    // History for Back / Undo in Swipe mode: (index, assetId, previousSelectedState)
-    private var swipeHistory: [(index: Int, assetId: String, wasSelected: Bool)] = []
+    // History for Back / Undo in Swipe mode: (index, assetId, previousSelectedState, previousReviewedState)
+    private var swipeHistory: [(index: Int, assetId: String, wasSelected: Bool, wasReviewed: Bool)] = []
+
+    override init() {
+        super.init()
+        let saved = progressStore.load()
+        reviewedIds = Set(saved.reviewedIds)
+        totalBytesFreed = saved.totalBytesFreed
+        totalItemsDeleted = saved.totalItemsDeleted
+    }
+
+    deinit {
+        PHPhotoLibrary.shared().unregisterChangeObserver(self)
+    }
 
     var canUndoSwipe: Bool {
         !swipeHistory.isEmpty || swipeIndex > 0
@@ -48,6 +68,47 @@ final class PhotoStore: ObservableObject {
         return min(1.0, Double(indexedCount) / Double(indexingTotal))
     }
 
+    private func ensureObserverRegistered() {
+        guard !observerRegistered, isAuthorized else { return }
+        PHPhotoLibrary.shared().register(self)
+        observerRegistered = true
+    }
+
+    // Automatically sync whenever photos/videos are deleted inside OR outside PhoneSwipe
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthorized else { return }
+            let previousResult = self.fetchResult
+            guard let changes = changeInstance.changeDetails(for: previousResult) else {
+                return
+            }
+
+            let removed = changes.removedObjects
+            if !removed.isEmpty {
+                var progressChanged = false
+                for asset in removed {
+                    let id = asset.localIdentifier
+                    if self.selectedIds.remove(id) != nil {
+                        if let cached = self.metadataCache[id] {
+                            self.selectedTotalBytes = max(0, self.selectedTotalBytes - cached.size)
+                        }
+                    }
+                    if self.reviewedIds.remove(id) != nil {
+                        progressChanged = true
+                    }
+                    self.metadataCache.removeValue(forKey: id)
+                }
+                if progressChanged {
+                    self.persistProgress()
+                }
+            }
+
+            if !removed.isEmpty || !changes.insertedObjects.isEmpty || changes.hasIncrementalChanges {
+                self.reload()
+            }
+        }
+    }
+
     func checkAndRequestAccess() {
         let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         authorizationStatus = current
@@ -57,11 +118,13 @@ final class PhotoStore: ObservableObject {
                     guard let self else { return }
                     self.authorizationStatus = status
                     if self.isAuthorized {
+                        self.ensureObserverRegistered()
                         self.reload()
                     }
                 }
             }
         } else if isAuthorized {
+            ensureObserverRegistered()
             reload()
         }
     }
@@ -81,12 +144,37 @@ final class PhotoStore: ObservableObject {
         swipeHistory.removeAll()
 
         if option.requiresMetadataIndex {
-            applyMetadataSort(for: option)
+            applyMetadataSortAndFilter()
         } else {
             indexTask?.cancel()
             isIndexing = false
-            sortedIndices = nil
             reload()
+        }
+    }
+
+    func setHideReviewed(_ hide: Bool) {
+        guard hideReviewed != hide else { return }
+        hideReviewed = hide
+        swipeIndex = 0
+        swipeHistory.removeAll()
+        if sortOption.requiresMetadataIndex {
+            applyMetadataSortAndFilter()
+        } else {
+            rebuildDisplayIndicesForSimpleSort()
+        }
+    }
+
+    func resetReviewedProgress() {
+        reviewedIds.removeAll()
+        persistProgress()
+        if hideReviewed {
+            swipeIndex = 0
+            swipeHistory.removeAll()
+            if sortOption.requiresMetadataIndex {
+                applyMetadataSortAndFilter()
+            } else {
+                rebuildDisplayIndicesForSimpleSort()
+            }
         }
     }
 
@@ -94,7 +182,7 @@ final class PhotoStore: ObservableObject {
         guard isAuthorized else { return }
         indexTask?.cancel()
         isIndexing = false
-        sortedIndices = nil
+        displayIndices = nil
 
         let options = PHFetchOptions()
         let ascending = (sortOption == .oldest)
@@ -129,34 +217,58 @@ final class PhotoStore: ObservableObject {
 
         let result = PHAsset.fetchAssets(with: options)
         fetchResult = result
-        itemCount = result.count
-        if swipeIndex >= itemCount {
-            swipeIndex = max(0, itemCount - 1)
-        }
         imageManager.stopCachingImagesForAllAssets()
 
         if sortOption.requiresMetadataIndex {
-            applyMetadataSort(for: sortOption)
+            applyMetadataSortAndFilter()
+        } else {
+            rebuildDisplayIndicesForSimpleSort()
         }
     }
 
-    private func applyMetadataSort(for option: SortOption) {
+    private func rebuildDisplayIndicesForSimpleSort() {
+        let count = fetchResult.count
+        if !hideReviewed {
+            displayIndices = nil
+            itemCount = count
+        } else {
+            var filtered: [Int] = []
+            filtered.reserveCapacity(count)
+            for i in 0..<count {
+                let id = fetchResult.object(at: i).localIdentifier
+                if !reviewedIds.contains(id) {
+                    filtered.append(i)
+                }
+            }
+            displayIndices = filtered
+            itemCount = filtered.count
+        }
+        if swipeIndex >= itemCount {
+            swipeIndex = max(0, itemCount - 1)
+        }
+    }
+
+    private func applyMetadataSortAndFilter() {
         indexTask?.cancel()
         let result = fetchResult
         let count = result.count
         guard count > 0 else {
-            sortedIndices = nil
+            displayIndices = nil
+            itemCount = 0
             isIndexing = false
             return
         }
 
+        let option = sortOption
+        let shouldHideReviewed = hideReviewed
+        let reviewedSnapshot = reviewedIds
         let existingCache = metadataCache
         isIndexing = true
         indexedCount = 0
         indexingTotal = count
 
         indexTask = Task.detached(priority: .userInitiated) { [weak self] in
-            var entries: [(index: Int, id: String, name: String, size: Int64)] = []
+            var entries: [(index: Int, name: String, size: Int64)] = []
             entries.reserveCapacity(count)
             var newlyFetched: [String: AssetMeta] = [:]
 
@@ -173,7 +285,9 @@ final class PhotoStore: ObservableObject {
                     newlyFetched[id] = m
                     meta = m
                 }
-                entries.append((index: i, id: id, name: meta.name, size: meta.size))
+                if !shouldHideReviewed || !reviewedSnapshot.contains(id) {
+                    entries.append((index: i, name: meta.name, size: meta.size))
+                }
 
                 if (i + 1) % 350 == 0 || i == count - 1 {
                     let progress = i + 1
@@ -220,10 +334,12 @@ final class PhotoStore: ObservableObject {
                 for (k, v) in fetchedCopy {
                     self.metadataCache[k] = v
                 }
-                self.sortedIndices = ordered
+                self.displayIndices = ordered
+                self.itemCount = ordered.count
                 self.isIndexing = false
-                self.swipeIndex = 0
-                self.swipeHistory.removeAll()
+                if self.swipeIndex >= self.itemCount {
+                    self.swipeIndex = max(0, self.itemCount - 1)
+                }
                 self.imageManager.stopCachingImagesForAllAssets()
             }
         }
@@ -231,13 +347,24 @@ final class PhotoStore: ObservableObject {
 
     func asset(at position: Int) -> PHAsset? {
         guard position >= 0 && position < itemCount else { return nil }
-        if let sortedIndices, position < sortedIndices.count {
-            let rawIndex = sortedIndices[position]
+        if let displayIndices, position < displayIndices.count {
+            let rawIndex = displayIndices[position]
             guard rawIndex >= 0 && rawIndex < fetchResult.count else { return nil }
             return fetchResult.object(at: rawIndex)
         }
         guard position < fetchResult.count else { return nil }
         return fetchResult.object(at: position)
+    }
+
+    func selectedAssets() -> [PHAsset] {
+        guard !selectedIds.isEmpty else { return [] }
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: Array(selectedIds), options: nil)
+        var list: [PHAsset] = []
+        list.reserveCapacity(fetched.count)
+        fetched.enumerateObjects { asset, _, _ in
+            list.append(asset)
+        }
+        return list
     }
 
     func cachedMetadata(for asset: PHAsset) -> AssetMeta? {
@@ -297,30 +424,88 @@ final class PhotoStore: ObservableObject {
         selectedTotalBytes = 0
     }
 
+    private func persistProgress() {
+        let snapshot = PersistedProgress(
+            reviewedIds: Array(reviewedIds),
+            totalBytesFreed: totalBytesFreed,
+            totalItemsDeleted: totalItemsDeleted
+        )
+        progressStore.save(snapshot)
+    }
+
     // MARK: - Swipe actions
 
     func recordSwipeDecision(markForDelete: Bool) {
         guard let currentAsset = asset(at: swipeIndex) else { return }
+        let id = currentAsset.localIdentifier
         let wasSelected = isSelected(currentAsset)
+        let wasReviewed = reviewedIds.contains(id)
+
         swipeHistory.append((
             index: swipeIndex,
-            assetId: currentAsset.localIdentifier,
-            wasSelected: wasSelected
+            assetId: id,
+            wasSelected: wasSelected,
+            wasReviewed: wasReviewed
         ))
-        markSelected(currentAsset, selected: markForDelete)
-        if swipeIndex < itemCount {
+
+        if markForDelete {
+            markSelected(currentAsset, selected: true)
+            reviewedIds.remove(id)
+        } else {
+            markSelected(currentAsset, selected: false)
+            reviewedIds.insert(id)
+        }
+        persistProgress()
+
+        if !hideReviewed {
+            if swipeIndex < itemCount {
+                swipeIndex += 1
+            }
+        } else if !markForDelete {
+            // Item kept while hiding reviewed -> remove it from current display list
+            if var indices = displayIndices, swipeIndex < indices.count {
+                indices.remove(at: swipeIndex)
+                displayIndices = indices
+                itemCount = indices.count
+            } else {
+                rebuildDisplayIndicesForSimpleSort()
+            }
+        } else if swipeIndex < itemCount {
             swipeIndex += 1
         }
     }
 
     func undoLastSwipe() {
-        if let last = swipeHistory.popLast() {
-            swipeIndex = last.index
-            if let prevAsset = asset(at: last.index), prevAsset.localIdentifier == last.assetId {
-                markSelected(prevAsset, selected: last.wasSelected)
+        guard let last = swipeHistory.popLast() else {
+            if swipeIndex > 0 {
+                swipeIndex -= 1
             }
-        } else if swipeIndex > 0 {
-            swipeIndex -= 1
+            return
+        }
+
+        if last.wasReviewed {
+            reviewedIds.insert(last.assetId)
+        } else {
+            reviewedIds.remove(last.assetId)
+        }
+        persistProgress()
+
+        if hideReviewed {
+            if sortOption.requiresMetadataIndex {
+                applyMetadataSortAndFilter()
+            } else {
+                rebuildDisplayIndicesForSimpleSort()
+            }
+        }
+
+        swipeIndex = min(last.index, max(0, itemCount - 1))
+        if let prevAsset = asset(at: swipeIndex), prevAsset.localIdentifier == last.assetId {
+            markSelected(prevAsset, selected: last.wasSelected)
+        } else {
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [last.assetId], options: nil)
+            if let asset = fetched.firstObject {
+                markSelected(asset, selected: last.wasSelected)
+            }
         }
     }
 
@@ -331,10 +516,13 @@ final class PhotoStore: ObservableObject {
         isDeleting = true
         let assetsToDelete = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
         var assetArray: [PHAsset] = []
+        var freedBytesEstimate: Int64 = selectedTotalBytes
+
         assetsToDelete.enumerateObjects { asset, _, _ in
             assetArray.append(asset)
         }
 
+        let deletedCount = assetArray.count
         PHPhotoLibrary.shared().performChanges({
             PHAssetChangeRequest.deleteAssets(assetArray as NSArray)
         }) { [weak self] success, error in
@@ -342,10 +530,28 @@ final class PhotoStore: ObservableObject {
                 guard let self else { return }
                 self.isDeleting = false
                 if success {
+                    let generator = UINotificationFeedbackGenerator()
+                    generator.notificationOccurred(.success)
+
+                    if freedBytesEstimate <= 0 {
+                        freedBytesEstimate = assetArray.reduce(Int64(0)) { acc, a in
+                            acc + (self.metadataCache[a.localIdentifier]?.size ?? 0)
+                        }
+                    }
+
+                    self.totalBytesFreed += freedBytesEstimate
+                    self.totalItemsDeleted += deletedCount
+                    for id in ids {
+                        self.reviewedIds.remove(id)
+                        self.metadataCache.removeValue(forKey: id)
+                    }
                     self.clearSelection()
                     self.swipeHistory.removeAll()
+                    self.persistProgress()
                     self.reload()
                 } else if let error {
+                    let generator = UINotificationFeedbackGenerator()
+                    generator.notificationOccurred(.error)
                     self.errorMessage = error.localizedDescription
                 }
             }

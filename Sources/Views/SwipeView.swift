@@ -1,3 +1,4 @@
+import AVKit
 import Photos
 import SwiftUI
 import UIKit
@@ -10,11 +11,18 @@ struct SwipeView: View {
     @State private var cardImage: UIImage?
     @State private var cardMeta: AssetMeta?
     @State private var loadedAssetId: String = ""
+    @State private var player: AVPlayer?
+    @State private var isMuted: Bool = true
+    @State private var loopObserver: NSObjectProtocol?
 
     private let swipeThreshold: CGFloat = 95
 
     private var currentAsset: PHAsset? {
         store.asset(at: store.swipeIndex)
+    }
+
+    private var currentAssetId: String {
+        currentAsset?.localIdentifier ?? ""
     }
 
     private var nextAsset: PHAsset? {
@@ -56,7 +64,7 @@ struct SwipeView: View {
             if let asset = currentAsset {
                 // Card stack
                 ZStack {
-                    if let _ = nextAsset {
+                    if nextAsset != nil {
                         RoundedRectangle(cornerRadius: 20)
                             .fill(Color(white: 0.12))
                             .overlay(
@@ -95,6 +103,7 @@ struct SwipeView: View {
                 // Action controls: Back/Undo, Delete, Keep, Preview/Play
                 HStack(spacing: 22) {
                     Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
                             dragOffset = .zero
                             store.undoLastSwipe()
@@ -138,6 +147,7 @@ struct SwipeView: View {
                     .accessibilityLabel("Simpan")
 
                     Button {
+                        stopVideo()
                         onPreview(asset)
                     } label: {
                         Image(systemName: asset.mediaType == .video ? "play.fill" : "arrow.up.left.and.arrow.down.right")
@@ -172,13 +182,7 @@ struct SwipeView: View {
                 Spacer()
             }
         }
-        .onChange(of: store.swipeIndex) { _ in
-            loadCurrentAsset()
-        }
-        .onChange(of: store.activeFilter) { _ in
-            loadCurrentAsset()
-        }
-        .onChange(of: store.sortOption) { _ in
+        .onChange(of: currentAssetId) { _ in
             loadCurrentAsset()
         }
         .onChange(of: store.isIndexing) { indexing in
@@ -187,6 +191,7 @@ struct SwipeView: View {
             }
         }
         .onAppear(perform: loadCurrentAsset)
+        .onDisappear(perform: stopVideo)
     }
 
     private func swipeCard(for asset: PHAsset) -> some View {
@@ -200,7 +205,12 @@ struct SwipeView: View {
             RoundedRectangle(cornerRadius: 20)
                 .fill(Color(white: 0.1))
 
-            if let cardImage, loadedAssetId == asset.localIdentifier {
+            if isVideo, let player, loadedAssetId == asset.localIdentifier {
+                VideoPlayer(player: player)
+                    .disabled(true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+            } else if let cardImage, loadedAssetId == asset.localIdentifier {
                 Image(uiImage: cardImage)
                     .resizable()
                     .scaledToFit()
@@ -211,20 +221,27 @@ struct SwipeView: View {
                     .tint(.white)
             }
 
-            // Tap video/card overlay hint
+            // Mute/Unmute toggle for autoplaying video
             if isVideo {
-                Button {
-                    onPreview(asset)
-                } label: {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 26))
-                        .foregroundColor(.white)
-                        .frame(width: 64, height: 64)
-                        .background(Color.black.opacity(0.55))
-                        .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1.5))
-                        .clipShape(Circle())
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            isMuted.toggle()
+                            player?.isMuted = isMuted
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        } label: {
+                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(9)
+                                .background(Color.black.opacity(0.6))
+                                .clipShape(Circle())
+                        }
+                        .padding(12)
+                    }
+                    Spacer()
                 }
-                .buttonStyle(.plain)
             }
 
             // Swipe Stamps
@@ -307,6 +324,7 @@ struct SwipeView: View {
                 )
         )
         .onTapGesture {
+            stopVideo()
             onPreview(asset)
         }
     }
@@ -322,6 +340,10 @@ struct SwipeView: View {
     }
 
     private func completeSwipe(markForDelete: Bool) {
+        let generator = UIImpactFeedbackGenerator(style: markForDelete ? .medium : .light)
+        generator.impactOccurred()
+
+        stopVideo()
         let targetX: CGFloat = markForDelete ? -460 : 460
         withAnimation(.easeIn(duration: 0.2)) {
             dragOffset = CGSize(width: targetX, height: 24)
@@ -332,7 +354,17 @@ struct SwipeView: View {
         }
     }
 
+    private func stopVideo() {
+        if let loopObserver {
+            NotificationCenter.default.removeObserver(loopObserver)
+            self.loopObserver = nil
+        }
+        player?.pause()
+        player = nil
+    }
+
     private func loadCurrentAsset() {
+        stopVideo()
         guard let asset = currentAsset else {
             cardImage = nil
             cardMeta = nil
@@ -350,6 +382,7 @@ struct SwipeView: View {
             }
         }
 
+        // Always load poster/image first for instant visual feedback
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
@@ -364,6 +397,30 @@ struct SwipeView: View {
             DispatchQueue.main.async {
                 if self.loadedAssetId == targetId, let image {
                     self.cardImage = image
+                }
+            }
+        }
+
+        // Autoplay muted video inside swipe card
+        if asset.mediaType == .video {
+            let videoOpts = PHVideoRequestOptions()
+            videoOpts.isNetworkAccessAllowed = true
+            videoOpts.deliveryMode = .automatic
+            PHImageManager.default().requestPlayerItem(forVideo: asset, options: videoOpts) { item, _ in
+                DispatchQueue.main.async {
+                    guard self.loadedAssetId == targetId, let item else { return }
+                    let avPlayer = AVPlayer(playerItem: item)
+                    avPlayer.isMuted = self.isMuted
+                    self.player = avPlayer
+                    self.loopObserver = NotificationCenter.default.addObserver(
+                        forName: .AVPlayerItemDidPlayToEndTime,
+                        object: item,
+                        queue: .main
+                    ) { _ in
+                        avPlayer.seek(to: .zero)
+                        avPlayer.play()
+                    }
+                    avPlayer.play()
                 }
             }
         }
