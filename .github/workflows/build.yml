@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -65,3 +68,19 @@ jobs:
           name: PhoneSwipe-ipa
           path: build/PhoneSwipe.ipa
           retention-days: 30
+
+      - name: Publish direct IPA to GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest build/PhoneSwipe.ipa --clobber
+            gh release edit latest \
+              --title "PhoneSwipe (Latest — build #${{ github.run_number }})" \
+              --notes "Build otomatis dari commit \`${GITHUB_SHA::7}\`. Langsung download \`PhoneSwipe.ipa\` (tanpa unzip)."
+          else
+            gh release create latest build/PhoneSwipe.ipa \
+              --title "PhoneSwipe (Latest — build #${{ github.run_number }})" \
+              --notes "Build otomatis dari commit \`${GITHUB_SHA::7}\`. Langsung download \`PhoneSwipe.ipa\` (tanpa unzip)." \
+              --latest
+          fi
