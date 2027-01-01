@@ -2,6 +2,7 @@ import Foundation
 
 struct PersistedProgress: Codable {
     var reviewedIds: [String]
+    var selectedIds: [String]?
     var totalBytesFreed: Int64
     var totalItemsDeleted: Int
     var dailyGoal: Int?
@@ -10,9 +11,11 @@ struct PersistedProgress: Codable {
     var deletedToday: Int?
     var protectFavorites: Bool?
     var swipePositions: [String: Int]?
+    var activeDays: [String]?
 
     static let empty = PersistedProgress(
         reviewedIds: [],
+        selectedIds: [],
         totalBytesFreed: 0,
         totalItemsDeleted: 0,
         dailyGoal: 100,
@@ -20,7 +23,8 @@ struct PersistedProgress: Codable {
         reviewedToday: 0,
         deletedToday: 0,
         protectFavorites: true,
-        swipePositions: [:]
+        swipePositions: [:],
+        activeDays: []
     )
 }
 

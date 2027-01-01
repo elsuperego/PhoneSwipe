@@ -20,6 +20,7 @@ struct AssetPreviewView: View {
     @State private var zoomScale: CGFloat = 1.0
     @State private var resetZoomToken: Int = 0
     @State private var currentIndex: Int?
+    @State private var showCompressSheet = false
 
     init(asset: PHAsset, allowNavigation: Bool = true) {
         _currentAsset = State(initialValue: asset)
@@ -74,17 +75,37 @@ struct AssetPreviewView: View {
                     VStack {
                         HStack {
                             if isVideo && player != nil {
-                                Button {
-                                    cycleSpeed()
-                                } label: {
-                                    Text(speedLabel)
-                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                HStack(spacing: 6) {
+                                    Button {
+                                        cycleSpeed()
+                                    } label: {
+                                        Text(speedLabel)
+                                            .font(.caption2.weight(.bold).monospacedDigit())
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(Color.black.opacity(0.68))
+                                            .overlay(Capsule().stroke(Theme.hairlineStrong, lineWidth: 1))
+                                            .clipShape(Capsule())
+                                    }
+
+                                    Button {
+                                        stopVideo()
+                                        showCompressSheet = true
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                                .font(.system(size: 9, weight: .bold))
+                                            Text("Kompres")
+                                                .font(.caption2.weight(.bold))
+                                        }
                                         .foregroundColor(.white)
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 5)
                                         .background(Color.black.opacity(0.68))
                                         .overlay(Capsule().stroke(Theme.hairlineStrong, lineWidth: 1))
                                         .clipShape(Capsule())
+                                    }
                                 }
                                 .padding(10)
                             }
@@ -251,6 +272,10 @@ struct AssetPreviewView: View {
             loadMedia()
         }
         .onDisappear(perform: stopVideo)
+        .sheet(isPresented: $showCompressSheet) {
+            VideoCompressView(asset: currentAsset)
+                .environmentObject(store)
+        }
     }
 
     private var navigationTitleText: String {

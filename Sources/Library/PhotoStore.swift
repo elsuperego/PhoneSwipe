@@ -18,6 +18,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     @Published var availableMonths: [MonthBucket] = []
     @Published var availableAlbums: [AlbumBucket] = []
     @Published var hideReviewed: Bool = false
+    @Published var onThisDayOnly: Bool = false
     @Published var protectFavorites: Bool = true
     @Published var itemCount: Int = 0
     @Published var selectedIds: Set<String> = []
@@ -32,7 +33,14 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     @Published var dailyGoal: Int = 100
     @Published var reviewedToday: Int = 0
     @Published var deletedToday: Int = 0
+    @Published var activeDays: Set<String> = []
     private var lastActiveDay: String = MediaFormatters.dayKey(Date())
+
+    // Optional mini-session (nil = completely free / unlimited swipe)
+    @Published var sessionTarget: Int? = nil
+    @Published var sessionReviewedCount: Int = 0
+    @Published var sessionDeletedCount: Int = 0
+    @Published var showSessionComplete: Bool = false
 
     // Batch reminder banner in Swipe mode
     @Published var showBatchReminder: Bool = false
@@ -64,11 +72,13 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         super.init()
         let saved = progressStore.load()
         reviewedIds = Set(saved.reviewedIds)
+        selectedIds = Set(saved.selectedIds ?? [])
         totalBytesFreed = saved.totalBytesFreed
         totalItemsDeleted = saved.totalItemsDeleted
         dailyGoal = saved.dailyGoal ?? 100
         protectFavorites = saved.protectFavorites ?? true
         swipePositions = saved.swipePositions ?? [:]
+        activeDays = Set(saved.activeDays ?? [])
 
         let today = MediaFormatters.dayKey(Date())
         if saved.lastActiveDay == today {
@@ -80,24 +90,75 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         }
         lastActiveDay = today
 
-        // Load persisted metadata cache asynchronously so startup stays instant
+        // Load persisted metadata cache asynchronously & reconcile restored selectedIds
         let ps = progressStore
         Task.detached(priority: .utility) { [weak self] in
             let loaded = ps.loadMetadataCache()
-            guard !loaded.isEmpty else { return }
             await MainActor.run {
                 guard let self else { return }
                 for (k, v) in loaded where self.metadataCache[k] == nil {
                     self.metadataCache[k] = v
                 }
+                if !self.selectedIds.isEmpty {
+                    let cachedBytes = self.selectedIds.reduce(Int64(0)) { acc, id in
+                        acc + (self.metadataCache[id]?.size ?? 0)
+                    }
+                    self.selectedTotalBytes = cachedBytes
+                }
             }
         }
     }
 
-    private var currentSwipeKey: String {
+    var currentSwipeKey: String {
         let album = selectedAlbum?.id ?? "all"
         let month = selectedMonth?.key ?? "all"
-        return "\(activeFilter.rawValue)|\(sortOption.rawValue)|\(sizeFilter.rawValue)|\(album)|\(month)|\(hideReviewed)"
+        return "\(activeFilter.rawValue)|\(sortOption.rawValue)|\(sizeFilter.rawValue)|\(album)|\(month)|\(hideReviewed)|\(onThisDayOnly)"
+    }
+
+    var currentStreakDays: Int {
+        let cal = Calendar.current
+        var streak = 0
+        var date = Date()
+        while activeDays.contains(MediaFormatters.dayKey(date)) {
+            streak += 1
+            guard let prev = cal.date(byAdding: .day, value: -1, to: date) else { break }
+            date = prev
+        }
+        return streak
+    }
+
+    var last7DaysActivity: [(label: String, isActive: Bool)] {
+        let cal = Calendar.current
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "id_ID")
+        fmt.dateFormat = "EEEEE" // single-letter day name (S, S, R, K, J, S, M)
+        return (0..<7).reversed().compactMap { offset in
+            guard let date = cal.date(byAdding: .day, value: -offset, to: Date()) else { return nil }
+            let key = MediaFormatters.dayKey(date)
+            return (fmt.string(from: date), activeDays.contains(key))
+        }
+    }
+
+    func startSession(target: Int) {
+        sessionTarget = target
+        sessionReviewedCount = 0
+        sessionDeletedCount = 0
+        showSessionComplete = false
+    }
+
+    func endSession() {
+        sessionTarget = nil
+        sessionReviewedCount = 0
+        sessionDeletedCount = 0
+        showSessionComplete = false
+    }
+
+    func setOnThisDay(_ enabled: Bool) {
+        guard onThisDayOnly != enabled else { return }
+        saveCurrentSwipePosition()
+        onThisDayOnly = enabled
+        swipeHistory.removeAll()
+        reload()
     }
 
     private func saveCurrentSwipePosition() {
@@ -145,7 +206,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     }
 
     var hasActiveModifiers: Bool {
-        selectedMonth != nil || selectedAlbum != nil || sortOption != .newest || sizeFilter != .any || hideReviewed
+        selectedMonth != nil || selectedAlbum != nil || sortOption != .newest || sizeFilter != .any || hideReviewed || onThisDayOnly
     }
 
     var todayProgressCount: Int {
@@ -225,8 +286,23 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             }
         } else if isAuthorized {
             ensureObserverRegistered()
+            reconcilePersistedSelection()
             reload()
         }
+    }
+
+    private func reconcilePersistedSelection() {
+        guard !selectedIds.isEmpty else { return }
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: Array(selectedIds), options: nil)
+        var validIds: Set<String> = []
+        fetched.enumerateObjects { asset, _, _ in
+            validIds.insert(asset.localIdentifier)
+        }
+        if validIds != selectedIds {
+            selectedIds = validIds
+            persistProgress()
+        }
+        recomputeMissingSelectedSizes(for: Array(selectedIds))
     }
 
     func setFilter(_ filter: MediaFilter) {
@@ -301,6 +377,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         sortOption = .newest
         sizeFilter = .any
         hideReviewed = false
+        onThisDayOnly = false
         swipeIndex = 0
         swipeHistory.removeAll()
         reload()
@@ -555,17 +632,26 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
 
     private func rebuildDisplayIndicesForSimpleSort() {
         let count = fetchResult.count
-        if !hideReviewed {
+        if !hideReviewed && !onThisDayOnly {
             displayIndices = nil
             itemCount = count
         } else {
+            let cal = Calendar.current
+            let todayComps = cal.dateComponents([.year, .month, .day], from: Date())
             var filtered: [Int] = []
             filtered.reserveCapacity(count)
             for i in 0..<count {
-                let id = fetchResult.object(at: i).localIdentifier
-                if !reviewedIds.contains(id) {
-                    filtered.append(i)
+                let asset = fetchResult.object(at: i)
+                let id = asset.localIdentifier
+                if hideReviewed && reviewedIds.contains(id) { continue }
+                if onThisDayOnly {
+                    guard let date = asset.creationDate else { continue }
+                    let dc = cal.dateComponents([.year, .month, .day], from: date)
+                    guard dc.month == todayComps.month && dc.day == todayComps.day && dc.year != todayComps.year else {
+                        continue
+                    }
                 }
+                filtered.append(i)
             }
             displayIndices = filtered
             itemCount = filtered.count
@@ -588,8 +674,11 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         let minBytes = sizeFilter.minBytes
         let onlyNonCamera = (activeFilter == .nonCamera)
         let shouldHideReviewed = hideReviewed
+        let shouldFilterOnThisDay = onThisDayOnly
         let reviewedSnapshot = reviewedIds
         let existingCache = metadataCache
+        let cal = Calendar.current
+        let todayComps = cal.dateComponents([.year, .month, .day], from: Date())
         isIndexing = true
         indexedCount = 0
         indexingTotal = count
@@ -616,8 +705,17 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 let passReviewed = !shouldHideReviewed || !reviewedSnapshot.contains(id)
                 let passSize = (minBytes == 0) || (meta.size >= minBytes)
                 let passNonCam = !onlyNonCamera || MediaFormatters.isLikelyNonCamera(filename: meta.name)
+                var passOnThisDay = true
+                if shouldFilterOnThisDay {
+                    if let d = asset.creationDate {
+                        let dc = cal.dateComponents([.year, .month, .day], from: d)
+                        passOnThisDay = (dc.month == todayComps.month && dc.day == todayComps.day && dc.year != todayComps.year)
+                    } else {
+                        passOnThisDay = false
+                    }
+                }
 
-                if passReviewed && passSize && passNonCam {
+                if passReviewed && passSize && passNonCam && passOnThisDay {
                     entries.append((index: i, name: meta.name, size: meta.size))
                 }
 
@@ -757,6 +855,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 }
             }
         }
+        persistProgress()
     }
 
     func markSelected(_ asset: PHAsset, selected: Bool) {
@@ -785,6 +884,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 }
             }
         }
+        persistProgress()
         recomputeMissingSelectedSizes(for: addedIds)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
@@ -866,6 +966,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 recomputeMissingSelectedSizes(for: addedIds)
             }
         }
+        persistProgress()
     }
 
     func toggleFavorite(for asset: PHAsset, completion: ((Bool) -> Void)? = nil) {
@@ -887,12 +988,14 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         selectedIds.removeAll()
         selectedTotalBytes = 0
         showBatchReminder = false
+        persistProgress()
     }
 
     private func persistProgress() {
         saveCurrentSwipePosition()
         let snapshot = PersistedProgress(
             reviewedIds: Array(reviewedIds),
+            selectedIds: Array(selectedIds),
             totalBytesFreed: totalBytesFreed,
             totalItemsDeleted: totalItemsDeleted,
             dailyGoal: dailyGoal,
@@ -900,7 +1003,8 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             reviewedToday: reviewedToday,
             deletedToday: deletedToday,
             protectFavorites: protectFavorites,
-            swipePositions: swipePositions
+            swipePositions: swipePositions,
+            activeDays: Array(activeDays)
         )
         progressStore.save(snapshot)
     }
@@ -937,6 +1041,9 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         if markForDelete {
             markSelected(currentAsset, selected: true)
             reviewedIds.remove(id)
+            if sessionTarget != nil {
+                sessionDeletedCount += 1
+            }
             if selectedIds.count > 0 && selectedIds.count % 25 == 0 {
                 showBatchReminder = true
             }
@@ -944,8 +1051,17 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             markSelected(currentAsset, selected: false)
             if reviewedIds.insert(id).inserted {
                 reviewedToday += 1
+                activeDays.insert(lastActiveDay)
             }
         }
+
+        if let target = sessionTarget {
+            sessionReviewedCount += 1
+            if sessionReviewedCount >= target {
+                showSessionComplete = true
+            }
+        }
+
         persistProgress()
 
         if !hideReviewed {
@@ -1032,6 +1148,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                     self.totalBytesFreed += freedBytesEstimate
                     self.totalItemsDeleted += deletedCount
                     self.deletedToday += deletedCount
+                    self.activeDays.insert(self.lastActiveDay)
                     for id in ids {
                         self.reviewedIds.remove(id)
                         self.metadataCache.removeValue(forKey: id)

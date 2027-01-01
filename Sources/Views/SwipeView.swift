@@ -79,6 +79,35 @@ struct SwipeView: View {
                 .frame(height: 1.5)
                 .padding(.horizontal, 14)
 
+                // Optional active session chip (hidden in free/unlimited swipe mode)
+                if let target = store.sessionTarget {
+                    HStack(spacing: 8) {
+                        Text("Sesi \(min(store.sessionReviewedCount, target))/\(target)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundColor(.white)
+                        Text("· \(store.sessionDeletedCount) ditandai")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(Theme.textSecondary)
+                        Spacer()
+                        Button {
+                            store.endSession()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("Bebas")
+                                Image(systemName: "xmark")
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(Theme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.hairline, lineWidth: 0.75))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal, 14)
+                }
+
                 // Batch reminder toast every 25 marked items
                 if store.showBatchReminder {
                     HStack(spacing: 8) {
@@ -275,6 +304,22 @@ struct SwipeView: View {
         }
         .onAppear(perform: loadCurrentAsset)
         .onDisappear(perform: stopVideo)
+        .alert("Sesi \(store.sessionTarget ?? 30) Item Selesai", isPresented: $store.showSessionComplete) {
+            Button("Lanjut 30 Lagi") {
+                store.startSession(target: 30)
+            }
+            if !store.selectedIds.isEmpty {
+                Button("Cek Keranjang (\(store.selectedIds.count))") {
+                    store.endSession()
+                    onOpenBasket?()
+                }
+            }
+            Button("Swipe Bebas", role: .cancel) {
+                store.endSession()
+            }
+        } message: {
+            Text("Bagus! Kamu baru menandai \(store.sessionDeletedCount) item untuk dihapus di sesi ini. Lanjut santai atau istirahat dulu.")
+        }
     }
 
     private func circleAction(

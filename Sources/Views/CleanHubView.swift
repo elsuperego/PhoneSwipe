@@ -4,23 +4,28 @@ import SwiftUI
 struct CleanHubView: View {
     @EnvironmentObject private var store: PhotoStore
 
-    let onOpenPreset: (MediaFilter, SortOption, SizeFilter, MainTab, Bool) -> Void
+    let onOpenPreset: (MediaFilter, SortOption, SizeFilter, MainTab, Bool, Bool) -> Void
+    let onStartSession30: () -> Void
     let onOpenAlbums: () -> Void
+    let onOpenExactDuplicates: () -> Void
     let onOpenSimilar: () -> Void
     let onOpenBlur: () -> Void
     let onOpenReceipts: () -> Void
+    let onOpenCompress: () -> Void
     let onOpenStats: () -> Void
 
+    @State private var storageInfo: DeviceStorageInfo?
     @State private var videoCount: Int = 0
     @State private var recCount: Int = 0
     @State private var shortVideoCount: Int = 0
     @State private var screenshotCount: Int = 0
+    @State private var onThisDayCount: Int = 0
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // Asymmetric typographic hero — no bulky dashboard card
-                VStack(alignment: .leading, spacing: 5) {
+                // Asymmetric typographic hero + live iPhone storage + 7-day dots
+                VStack(alignment: .leading, spacing: 6) {
                     Text(store.totalBytesFreed > 0 ? MediaFormatters.bytes(store.totalBytesFreed) : "Siap")
                         .font(.system(size: 38, weight: .bold).monospacedDigit())
                         .tracking(-1.0)
@@ -30,36 +35,61 @@ struct CleanHubView: View {
                         .font(.caption.monospacedDigit())
                         .foregroundColor(Theme.textSecondary)
 
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Rectangle()
-                                .fill(Color(white: 0.14))
-                                .frame(height: 2)
-                            Rectangle()
-                                .fill(store.dailyGoalRatio >= 1.0 ? Theme.keep : Color.white)
-                                .frame(width: geo.size.width * store.dailyGoalRatio, height: 2)
-                                .animation(Theme.spring, value: store.dailyGoalRatio)
+                    // 7-day activity dots + streak
+                    HStack(spacing: 8) {
+                        ForEach(Array(store.last7DaysActivity.enumerated()), id: \.offset) { _, day in
+                            VStack(spacing: 3) {
+                                Circle()
+                                    .fill(day.isActive ? Theme.keep : Color(white: 0.18))
+                                    .frame(width: 7, height: 7)
+                                Text(day.label)
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundColor(Theme.textTertiary)
+                            }
                         }
-                    }
-                    .frame(height: 2)
-                    .padding(.top, 8)
-
-                    HStack {
-                        Text("Hari ini \(store.todayProgressCount) / \(store.dailyGoal)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundColor(Theme.textSecondary)
                         Spacer()
-                        if store.dailyGoalRatio >= 1.0 {
-                            Text("Tercapai")
-                                .font(.caption2.weight(.semibold))
+                        if store.currentStreakDays > 0 {
+                            Text("\(store.currentStreakDays) hari beruntun")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
                                 .foregroundColor(Theme.keep)
-                        } else {
-                            Text("Pengaturan")
-                                .font(.caption2)
-                                .foregroundColor(Theme.textTertiary)
                         }
                     }
-                    .padding(.top, 2)
+                    .padding(.top, 6)
+
+                    // Live iPhone storage bar
+                    if let storage = storageInfo {
+                        VStack(alignment: .leading, spacing: 4) {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Rectangle()
+                                        .fill(Color(white: 0.14))
+                                        .frame(height: 3)
+                                    Rectangle()
+                                        .fill(storage.usedRatio > 0.88 ? Theme.destructive : Color.white.opacity(0.85))
+                                        .frame(width: geo.size.width * storage.usedRatio, height: 3)
+                                }
+                            }
+                            .frame(height: 3)
+
+                            HStack {
+                                Text("iPhone terpakai \(MediaFormatters.bytes(storage.usedBytes)) / \(MediaFormatters.bytes(storage.totalBytes))")
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundColor(Theme.textSecondary)
+                                Spacer()
+                                Text("Sisa \(MediaFormatters.bytes(storage.availableBytes))")
+                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                    .foregroundColor(storage.usedRatio > 0.88 ? Theme.destructive : .white)
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+
+                    if store.totalBytesFreed > 0 {
+                        Text("Kosongkan Recently Deleted di app Photos untuk langsung membebaskan ruang.")
+                            .font(.system(size: 10))
+                            .foregroundColor(Theme.textTertiary)
+                            .padding(.top, 2)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -68,16 +98,80 @@ struct CleanHubView: View {
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onOpenStats)
 
+                // Flexible session choices (user chooses freely: mini-session OR unlimited swipe)
+                HStack(spacing: 8) {
+                    Button(action: onStartSession30) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sesi 30 Item")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.black)
+                            Text("±2 menit, santai")
+                                .font(.caption2)
+                                .foregroundColor(Color(white: 0.3))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color(white: 0.94))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(PressableScaleStyle(scale: 0.97))
+
+                    Button {
+                        onOpenPreset(.all, .newest, .any, .swipe, false, false)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Swipe Bebas")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                            Text("Lanjut #\((store.swipeIndex + 1).formatted())")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(Theme.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Theme.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairlineStrong, lineWidth: 0.75))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(PressableScaleStyle(scale: 0.97))
+                }
+                .padding(.horizontal, 14)
+
+                // Nostalgia quick session
+                if onThisDayCount > 0 {
+                    ledgerGroup {
+                        ledgerRow(
+                            icon: "clock.arrow.circlepath",
+                            title: "Hari Ini di Tahun Lalu",
+                            subtitle: "Beresin sambil nostalgia",
+                            trailing: "\(onThisDayCount)"
+                        ) {
+                            onOpenPreset(.all, .newest, .any, .swipe, false, true)
+                        }
+                    }
+                }
+
                 // Hemat Terbesar ledger
                 sectionLabel("HEMAT TERBESAR")
                 ledgerGroup {
+                    ledgerRow(
+                        icon: "arrow.down.right.and.arrow.up.left",
+                        title: "Kompres Video Besar",
+                        subtitle: "4K → 1080p tanpa hapus kenangan",
+                        trailing: "Hemat 60%"
+                    ) {
+                        onOpenCompress()
+                    }
+                    ledgerDivider
                     ledgerRow(
                         icon: "externaldrive",
                         title: "Video ≥ 50 MB",
                         subtitle: "Urut paling besar",
                         trailing: videoCount > 0 ? "\(videoCount.formatted())" : nil
                     ) {
-                        onOpenPreset(.all, .largestSize, .over50MB, .grid, false)
+                        onOpenPreset(.all, .largestSize, .over50MB, .grid, false, false)
                     }
                     ledgerDivider
                     ledgerRow(
@@ -86,7 +180,7 @@ struct CleanHubView: View {
                         subtitle: "Rekaman layar",
                         trailing: recCount > 0 ? "\(recCount.formatted())" : nil
                     ) {
-                        onOpenPreset(.screenRecordings, .largestSize, .any, .grid, false)
+                        onOpenPreset(.screenRecordings, .largestSize, .any, .grid, false, false)
                     }
                     ledgerDivider
                     ledgerRow(
@@ -95,7 +189,7 @@ struct CleanHubView: View {
                         subtitle: "Klip kepencet",
                         trailing: shortVideoCount > 0 ? "\(shortVideoCount.formatted())" : nil
                     ) {
-                        onOpenPreset(.shortVideos, .newest, .any, .grid, false)
+                        onOpenPreset(.shortVideos, .newest, .any, .grid, false, false)
                     }
                     ledgerDivider
                     ledgerRow(
@@ -104,7 +198,7 @@ struct CleanHubView: View {
                         subtitle: "Urut dari paling lama",
                         trailing: screenshotCount > 0 ? "\(screenshotCount.formatted())" : nil
                     ) {
-                        onOpenPreset(.screenshots, .oldest, .any, .grid, false)
+                        onOpenPreset(.screenshots, .oldest, .any, .grid, false, false)
                     }
                     ledgerDivider
                     ledgerRow(
@@ -113,7 +207,7 @@ struct CleanHubView: View {
                         subtitle: "WA, meme & unduhan",
                         trailing: "Filter"
                     ) {
-                        onOpenPreset(.nonCamera, .newest, .any, .grid, false)
+                        onOpenPreset(.nonCamera, .newest, .any, .grid, false, false)
                     }
                     ledgerDivider
                     ledgerRow(
@@ -130,8 +224,17 @@ struct CleanHubView: View {
                 sectionLabel("SCAN OFFLINE")
                 ledgerGroup {
                     ledgerRow(
+                        icon: "doc.on.doc",
+                        title: "Duplikat Persis (Hash)",
+                        subtitle: "100% akurat untuk foto & video kembar",
+                        trailing: "Scan"
+                    ) {
+                        onOpenExactDuplicates()
+                    }
+                    ledgerDivider
+                    ledgerRow(
                         icon: "square.on.square.dashed",
-                        title: "Foto Mirip & Duplikat",
+                        title: "Foto Mirip & Bandingkan",
                         subtitle: "Bandingkan sinkron (Vision Rev-1)",
                         trailing: "Scan"
                     ) {
@@ -157,30 +260,14 @@ struct CleanHubView: View {
                     }
                 }
 
-                // Resume Swipe CTA
-                Button {
-                    onOpenPreset(.all, .newest, .any, .swipe, true)
-                } label: {
-                    HStack {
-                        Text(store.swipeIndex > 0 ? "Lanjutkan Swipe (#\((store.swipeIndex + 1).formatted()))" : "Mulai Review Fokus (Baru)")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundColor(Color(white: 0.05))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(Color(white: 0.94))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-                .buttonStyle(PressableScaleStyle(scale: 0.97))
-                .padding(.horizontal, 14)
-                .padding(.top, 2)
-                .padding(.bottom, 16)
+                Spacer(minLength: 10)
             }
+            .padding(.bottom, 12)
         }
-        .onAppear(perform: loadCounts)
+        .onAppear {
+            storageInfo = DeviceStorageInfo.current()
+            loadCounts()
+        }
     }
 
     private func sectionLabel(_ text: String) -> some View {
@@ -189,7 +276,7 @@ struct CleanHubView: View {
             .tracking(0.6)
             .foregroundColor(Theme.textTertiary)
             .padding(.horizontal, 16)
-            .padding(.top, 4)
+            .padding(.top, 2)
     }
 
     private func ledgerGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -277,6 +364,18 @@ struct CleanHubView: View {
                 PHAssetMediaSubtype.photoScreenshot.rawValue
             )
 
+            let cal = Calendar.current
+            let todayComps = cal.dateComponents([.year, .month, .day], from: Date())
+            let all = PHAsset.fetchAssets(with: PHFetchOptions())
+            var nostalgia = 0
+            all.enumerateObjects { a, _, _ in
+                guard let d = a.creationDate else { return }
+                let dc = cal.dateComponents([.year, .month, .day], from: d)
+                if dc.month == todayComps.month && dc.day == todayComps.day && dc.year != todayComps.year {
+                    nostalgia += 1
+                }
+            }
+
             let vc = PHAsset.fetchAssets(with: v).count
             let rc = PHAsset.fetchAssets(with: r).count
             let sc = PHAsset.fetchAssets(with: s).count
@@ -287,6 +386,7 @@ struct CleanHubView: View {
                 self.recCount = rc
                 self.shortVideoCount = sc
                 self.screenshotCount = shc
+                self.onThisDayCount = nostalgia
             }
         }
     }

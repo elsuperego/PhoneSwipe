@@ -34,6 +34,8 @@ struct ContentView: View {
     @State private var showSimilar = false
     @State private var showBlur = false
     @State private var showReceipts = false
+    @State private var showExactDuplicates = false
+    @State private var showCompress = false
     @State private var showAlbums = false
     @State private var showFilterSheet = false
 
@@ -72,21 +74,36 @@ struct ContentView: View {
                     switch activeTab {
                     case .clean:
                         CleanHubView(
-                            onOpenPreset: { filter, sort, sizeF, targetTab, hideRev in
+                            onOpenPreset: { filter, sort, sizeF, targetTab, hideRev, onThisDay in
                                 store.setAlbum(nil)
                                 store.setMonth(nil)
                                 store.setSizeFilter(sizeF)
                                 store.setFilter(filter)
                                 store.setHideReviewed(hideRev)
+                                store.setOnThisDay(onThisDay)
                                 store.setSort(sort)
+                                store.endSession()
                                 withAnimation(Theme.spring) {
                                     activeTab = targetTab
                                 }
                             },
+                            onStartSession30: {
+                                store.setAlbum(nil)
+                                store.setMonth(nil)
+                                store.setOnThisDay(false)
+                                store.setHideReviewed(true)
+                                store.setSort(.newest)
+                                store.startSession(target: 30)
+                                withAnimation(Theme.spring) {
+                                    activeTab = .swipe
+                                }
+                            },
                             onOpenAlbums: { showAlbums = true },
+                            onOpenExactDuplicates: { showExactDuplicates = true },
                             onOpenSimilar: { showSimilar = true },
                             onOpenBlur: { showBlur = true },
                             onOpenReceipts: { showReceipts = true },
+                            onOpenCompress: { showCompress = true },
                             onOpenStats: { showStats = true }
                         )
                         .transition(.opacity)
@@ -215,6 +232,19 @@ struct ContentView: View {
                 }
             }
             .environmentObject(store)
+        }
+        .sheet(isPresented: $showExactDuplicates) {
+            ExactDuplicateView { asset in
+                showExactDuplicates = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    previewItem = PreviewItem(asset: asset, allowNavigation: false)
+                }
+            }
+            .environmentObject(store)
+        }
+        .sheet(isPresented: $showCompress) {
+            VideoCompressView(asset: nil)
+                .environmentObject(store)
         }
         .alert("Hapus \(store.selectedIds.count) item?", isPresented: $showDeleteConfirm) {
             Button("Batal", role: .cancel) {}
@@ -393,6 +423,9 @@ struct ContentView: View {
                 }
                 if store.hideReviewed {
                     RemovableFilterChip(label: "Baru", color: Theme.keep) { store.setHideReviewed(false) }
+                }
+                if store.onThisDayOnly {
+                    RemovableFilterChip(label: "Tahun Lalu", color: Theme.caution) { store.setOnThisDay(false) }
                 }
             }
             .padding(.horizontal, 14)
@@ -611,6 +644,13 @@ struct ContentView: View {
                 .listRowBackground(Theme.surface)
 
                 Section("Scan Offline") {
+                    Button {
+                        showFilterSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showExactDuplicates = true }
+                    } label: {
+                        Label("Duplikat Persis (Hash)", systemImage: "doc.on.doc")
+                            .foregroundColor(.white)
+                    }
                     Button {
                         showFilterSheet = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showSimilar = true }

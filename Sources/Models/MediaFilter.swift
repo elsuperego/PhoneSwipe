@@ -207,3 +207,39 @@ enum MediaFormatters {
         metadata(for: asset).size
     }
 }
+
+struct DeviceStorageInfo {
+    let totalBytes: Int64
+    let availableBytes: Int64
+
+    var usedBytes: Int64 {
+        max(0, totalBytes - availableBytes)
+    }
+
+    var usedRatio: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(usedBytes) / Double(totalBytes)))
+    }
+
+    static func current() -> DeviceStorageInfo? {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+        let keys: Set<URLResourceKey> = [
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey
+        ]
+        guard let values = try? url.resourceValues(forKeys: keys),
+              let total = values.volumeTotalCapacity else {
+            return nil
+        }
+        let available: Int64
+        if let important = values.volumeAvailableCapacityForImportantUsage {
+            available = important
+        } else if let basic = values.volumeAvailableCapacity {
+            available = Int64(basic)
+        } else {
+            return nil
+        }
+        return DeviceStorageInfo(totalBytes: Int64(total), availableBytes: available)
+    }
+}
