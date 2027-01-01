@@ -343,9 +343,9 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         sizeFilter = filter
         swipeHistory.removeAll()
         if requiresMetadataPass {
-            applyMetadataSortAndFilter(preservingAssetId: anchorAssetId)
+            applyMetadataSortAndFilter(preservingAssetId: nil)
         } else {
-            rebuildDisplayIndicesForSimpleSort(preservingAssetId: anchorAssetId)
+            rebuildDisplayIndicesForSimpleSort(preservingAssetId: nil)
         }
     }
 
@@ -355,9 +355,9 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         hideReviewed = hide
         swipeHistory.removeAll()
         if requiresMetadataPass {
-            applyMetadataSortAndFilter(preservingAssetId: anchorAssetId)
+            applyMetadataSortAndFilter(preservingAssetId: nil)
         } else {
-            rebuildDisplayIndicesForSimpleSort(preservingAssetId: anchorAssetId)
+            rebuildDisplayIndicesForSimpleSort(preservingAssetId: nil)
         }
     }
 
