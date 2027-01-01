@@ -65,8 +65,8 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
     private var swipePositions: [String: Int] = [:]
     private var metadataDirtyCount: Int = 0
 
-    // History for Back / Undo in Swipe mode
-    private var swipeHistory: [(index: Int, assetId: String, wasSelected: Bool, wasReviewed: Bool)] = []
+    // History for Back / Undo in Swipe mode (stores rawIndex in fetchResult for O(1) instant Undo!)
+    private var swipeHistory: [(index: Int, rawIndex: Int, assetId: String, wasSelected: Bool, wasReviewed: Bool)] = []
 
     override init() {
         super.init()
@@ -343,9 +343,9 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         sizeFilter = filter
         swipeHistory.removeAll()
         if requiresMetadataPass {
-            applyMetadataSortAndFilter()
+            applyMetadataSortAndFilter(preservingAssetId: anchorAssetId)
         } else {
-            rebuildDisplayIndicesForSimpleSort()
+            rebuildDisplayIndicesForSimpleSort(preservingAssetId: anchorAssetId)
         }
     }
 
@@ -355,9 +355,9 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         hideReviewed = hide
         swipeHistory.removeAll()
         if requiresMetadataPass {
-            applyMetadataSortAndFilter()
+            applyMetadataSortAndFilter(preservingAssetId: anchorAssetId)
         } else {
-            rebuildDisplayIndicesForSimpleSort()
+            rebuildDisplayIndicesForSimpleSort(preservingAssetId: anchorAssetId)
         }
     }
 
@@ -397,8 +397,9 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         }
     }
 
-    func reload() {
+    func reload(preservingAssetId explicitAnchorId: String? = nil) {
         guard isAuthorized else { return }
+        let anchorAssetId = explicitAnchorId ?? asset(at: swipeIndex)?.localIdentifier
         indexTask?.cancel()
         isIndexing = false
         displayIndices = nil
@@ -482,9 +483,9 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         }
 
         if requiresMetadataPass {
-            applyMetadataSortAndFilter()
+            applyMetadataSortAndFilter(preservingAssetId: anchorAssetId)
         } else {
-            rebuildDisplayIndicesForSimpleSort()
+            rebuildDisplayIndicesForSimpleSort(preservingAssetId: anchorAssetId)
         }
     }
 
@@ -630,7 +631,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         return list
     }
 
-    private func rebuildDisplayIndicesForSimpleSort() {
+    private func rebuildDisplayIndicesForSimpleSort(preservingAssetId anchorAssetId: String? = nil) {
         let count = fetchResult.count
         if !hideReviewed && !onThisDayOnly {
             displayIndices = nil
@@ -656,10 +657,33 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
             displayIndices = filtered
             itemCount = filtered.count
         }
-        restoreSwipePosition()
+        if let anchorAssetId, let found = findPosition(of: anchorAssetId) {
+            swipeIndex = found
+            saveCurrentSwipePosition()
+        } else {
+            restoreSwipePosition()
+        }
     }
 
-    private func applyMetadataSortAndFilter() {
+    private func findPosition(of assetId: String) -> Int? {
+        if let indices = displayIndices {
+            for (pos, rawIdx) in indices.enumerated() {
+                if rawIdx < fetchResult.count && fetchResult.object(at: rawIdx).localIdentifier == assetId {
+                    return pos
+                }
+            }
+            return nil
+        } else {
+            for pos in 0..<fetchResult.count {
+                if fetchResult.object(at: pos).localIdentifier == assetId {
+                    return pos
+                }
+            }
+            return nil
+        }
+    }
+
+    private func applyMetadataSortAndFilter(preservingAssetId anchorAssetId: String? = nil) {
         indexTask?.cancel()
         let result = fetchResult
         let count = result.count
@@ -771,7 +795,12 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 self.displayIndices = ordered
                 self.itemCount = ordered.count
                 self.isIndexing = false
-                self.restoreSwipePosition()
+                if let anchorAssetId, let found = self.findPosition(of: anchorAssetId) {
+                    self.swipeIndex = found
+                    self.saveCurrentSwipePosition()
+                } else {
+                    self.restoreSwipePosition()
+                }
                 self.imageManager.stopCachingImagesForAllAssets()
             }
         }
@@ -1013,8 +1042,15 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
 
     func skipCurrentSwipe() {
         guard let currentAsset = asset(at: swipeIndex) else { return }
+        let rawIdx: Int
+        if let indices = displayIndices, swipeIndex < indices.count {
+            rawIdx = indices[swipeIndex]
+        } else {
+            rawIdx = swipeIndex
+        }
         swipeHistory.append((
             index: swipeIndex,
+            rawIndex: rawIdx,
             assetId: currentAsset.localIdentifier,
             wasSelected: isSelected(currentAsset),
             wasReviewed: reviewedIds.contains(currentAsset.localIdentifier)
@@ -1030,9 +1066,16 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         let id = currentAsset.localIdentifier
         let wasSelected = isSelected(currentAsset)
         let wasReviewed = reviewedIds.contains(id)
+        let rawIdx: Int
+        if let indices = displayIndices, swipeIndex < indices.count {
+            rawIdx = indices[swipeIndex]
+        } else {
+            rawIdx = swipeIndex
+        }
 
         swipeHistory.append((
             index: swipeIndex,
+            rawIndex: rawIdx,
             assetId: id,
             wasSelected: wasSelected,
             wasReviewed: wasReviewed
@@ -1094,17 +1137,26 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
         } else {
             reviewedIds.remove(last.assetId)
         }
-        persistProgress()
 
-        if hideReviewed {
-            if requiresMetadataPass {
-                applyMetadataSortAndFilter()
+        // O(1) instant re-insertion when hideReviewed removed the item — zero 19k-item loop!
+        if hideReviewed && !last.wasReviewed && !last.wasSelected {
+            if var indices = displayIndices {
+                if last.rawIndex < fetchResult.count && fetchResult.object(at: last.rawIndex).localIdentifier == last.assetId {
+                    let insertPos = min(max(0, last.index), indices.count)
+                    if insertPos >= indices.count || indices[insertPos] != last.rawIndex {
+                        indices.insert(last.rawIndex, at: insertPos)
+                        displayIndices = indices
+                        itemCount = indices.count
+                    }
+                } else {
+                    rebuildDisplayIndicesForSimpleSort(preservingAssetId: last.assetId)
+                }
             } else {
-                rebuildDisplayIndicesForSimpleSort()
+                rebuildDisplayIndicesForSimpleSort(preservingAssetId: last.assetId)
             }
         }
 
-        swipeIndex = min(last.index, max(0, itemCount - 1))
+        swipeIndex = min(max(0, last.index), max(0, itemCount - 1))
         if let prevAsset = asset(at: swipeIndex), prevAsset.localIdentifier == last.assetId {
             markSelected(prevAsset, selected: last.wasSelected)
         } else {
@@ -1113,6 +1165,7 @@ final class PhotoStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver
                 markSelected(asset, selected: last.wasSelected)
             }
         }
+        persistProgress()
     }
 
     func deleteSelected() {
